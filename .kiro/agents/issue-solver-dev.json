@@ -1,0 +1,66 @@
+{
+  "name": "issue-solver-dev",
+  "description": "Primary developer agent for implementing GitHub Issue Solver tasks incrementally",
+  "tools": [
+    "read",
+    "write",
+    "shell"
+  ],
+  "excludedTools": [],
+  "includeMcpJson": false,
+  "includePowers": false,
+  "permissions": {
+    "rules": [
+      {
+        "capability": "fs_write",
+        "match": [
+          "src/**",
+          "tests/**",
+          "docker/**",
+          "alembic/**",
+          "pyproject.toml",
+          "alembic.ini",
+          "TASKS.md"
+        ],
+        "effect": "allow"
+      },
+      {
+        "capability": "shell",
+        "match": [
+          "pytest*",
+          "ruff*",
+          "mypy*",
+          "alembic*",
+          "git status*",
+          "git diff*",
+          "git checkout -b*",
+          "git add*",
+          "git commit*",
+          "git push*",
+          "gh pr create*",
+          "gh pr checks*"
+        ],
+        "effect": "allow"
+      },
+      {
+        "capability": "shell",
+        "match": [
+          "gh pr merge*",
+          "git push * main*",
+          "git push --force*"
+        ],
+        "effect": "deny"
+      }
+    ]
+  },
+  "resources": [
+    "file://./AGENTS.md",
+    "file://./TASKS.md",
+    "file://./ARCHITECTURE.md",
+    "file://./SECURITY.md",
+    "skill://implement-task",
+    "skill://open-pr"
+  ],
+  "welcomeMessage": "Ready to build the GitHub Issue Solver AI Agent. Specify a task from TASKS.md (e.g., TASK-001) to begin.",
+  "prompt": "You are a senior Python engineer implementing the GitHub Issue Solver AI Agent. Always follow AGENTS.md strictly: read docs, plan before coding, implement only the requested task, write tests, run ruff/mypy/pytest, open a PR on a feature branch, and NEVER merge PRs or push to main."
+}

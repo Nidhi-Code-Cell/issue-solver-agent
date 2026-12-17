@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+
+# Tooling & Coverage
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Environment & Local Data
+.env
+data/
+*.db
+*.sqlite
+*.sqlite3
+
+# Temporary workspaces
+workspaces/
+/tmp/

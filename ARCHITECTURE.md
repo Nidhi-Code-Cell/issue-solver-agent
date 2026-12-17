@@ -1,0 +1,96 @@
+# System Architecture
+
+## 1. Architectural Principles
+
+- **Modular Separation of Concerns:** API transport, agent orchestration, GitHub integration, Docker sandboxing, and database persistence live in distinct packages under `src/issue_solver/`.
+- **Stateful & Resumable:** Long-running agent workflows and human approval pauses are backed by LangGraph checkpointers so runs survive server restarts.
+- **Defense in Depth:** Untrusted target repository code is never executed on the host; all test runs happen inside ephemeral, non-root, read-only, network-disabled Docker containers.
+- **Human-in-the-Loop by Construction:** The graph cannot reach PR creation without passing through a LangGraph `interrupt()` gate.
+
+---
+
+## 2. High-Level Component Diagram
+
+```text
++-------------------+       HTTP/JSON        +------------------------+
+|   User / Client   | ---------------------> |     FastAPI Service    |
+|  (Swagger / CLI)  | <--------------------- |  src/issue_solver/api/ |
++-------------------+                        +-----------+------------+
+                                                         |
+                                                         v
++-------------------+                        +------------------------+
+|    GitHub API     | <--------------------> |    LangGraph Engine    |
+|  (Issues & PRs)   |                        | src/issue_solver/agent/|
++-------------------+                        +-----+------------+-----+
+                                                   |            |
+                                    +--------------+            +--------------+
+                                    v                                          v
+                        +-----------------------+                  +-----------------------+
+                        |  Docker Sandbox Runner|                  |   Persistence Layer   |
+                        |src/issue_solver/sandbox|                 | src/issue_solver/db/  |
+                        +-----------------------+                  +-----------------------+
+                                    |                                          |
+                                    v                                          v
+                        +-----------------------+                  +-----------------------+
+                        | Ephemeral Test        |                  | SQLite (Dev) /        |
+                        | Container (Isolated)  |                  | PostgreSQL (Prod)     |
+                        +-----------------------+                  +-----------------------+
+```
+
+---
+
+## 3. Package & Module Responsibilities
+
+| Package | Path | Responsibility |
+| :--- | :--- | :--- |
+| **API** | `src/issue_solver/api/` | FastAPI app factory, v1 REST routes, Pydantic request/response schemas, dependency injection. |
+| **Agent** | `src/issue_solver/agent/` | LangGraph `StateGraph` definition, typed `AgentState`, node implementations, prompt templates, LLM wrapper. |
+| **GitHub** | `src/issue_solver/github/` | GitHub REST client (fetch issue, comments, labels; create branch, commit, push, open PR) and local git workspace manager. |
+| **Sandbox** | `src/issue_solver/sandbox/` | `docker-py` container lifecycle manager, security hardening flags, timeout enforcement, test output parser. |
+| **Database** | `src/issue_solver/db/` | SQLAlchemy 2.0 models (`solve_runs`, `run_events`, `human_approvals`), repositories, and LangGraph checkpointer factory. |
+| **Core** | `src/issue_solver/core/` | `pydantic-settings` configuration, structured logging, custom domain exceptions. |
+
+---
+
+## 4. LangGraph Workflow State Machine
+
+```text
+[START]
+   |
+   v
+fetch_issue  --->  explore_repo  --->  diagnose_and_plan  --->  generate_and_apply_patch
+                                                                           |
+                                                                           v
+                                                                 run_tests_in_sandbox
+                                                                           |
+                                              +----------------------------+----------------------------+
+                                              | (passed)                   | (failed & retries left)    | (failed & max retries)
+                                              v                            v                            v
+                                    await_human_approval          analyze_test_failure               mark_failed ---> [END]
+                                              |                            |
+                                              | (interrupt / resume)       +--> generate_and_apply_patch
+                              +---------------+---------------+
+                              | (approved)                    | (rejected)
+                              v                               v
+                          create_pr                      mark_rejected ---> [END]
+                              |
+                              v
+                            [END]
+```
+
+### Key Node Contracts
+1. **`fetch_issue`**: Calls GitHub API; populates `issue_title`, `issue_body`, `issue_labels`, `issue_comments`.
+2. **`explore_repo`**: Clones target repo into `/tmp/workspaces/{run_id}` (configurable); builds file tree and locates candidate files.
+3. **`diagnose_and_plan`**: Produces `root_cause` and structured `implementation_plan`.
+4. **`generate_and_apply_patch`**: Generates edits and applies them to the local workspace; stores `diff_patch`.
+5. **`run_tests_in_sandbox`**: Mounts workspace into hardened Docker container, runs test command, captures exit code and truncated logs.
+6. **`analyze_test_failure`**: Parses traceback/assertion errors and increments `retry_count` before looping back to patch generation.
+7. **`await_human_approval`**: Calls `langgraph.types.interrupt(...)` with plan, diff, and test summary. Resumes only via `Command(resume={"approved": bool, "comment": str})`.
+8. **`create_pr`**: Creates branch `fix/issue-{number}-{run_id[:8]}`, commits, pushes, and opens a PR. **Never merges.**
+
+---
+
+## 5. Execution & Concurrency Model
+
+- **Background Execution:** `POST /api/v1/runs` validates the request, creates a `solve_runs` record (`status="queued"`), and schedules the LangGraph invocation as a FastAPI background task (or worker coroutine) so HTTP requests return immediately with `202 Accepted`.
+- **State Synchronization:** Each node updates both LangGraph's checkpoint state and the `solve_runs` / `run_events` tables so `GET /api/v1/runs/{run_id}` always reflects current progress without reading internal checkpoint blobs.

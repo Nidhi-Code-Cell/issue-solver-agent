@@ -1,0 +1,70 @@
+# GitHub Issue Solver AI Agent
+
+An AI-powered **GitHub Issue Solver Agent** built with **Python**, **LangGraph**, **FastAPI**, **Docker**, and **Kiro CLI**. Given a GitHub repository URL and an issue number, the agent investigates the codebase, diagnoses the root cause, plans and applies a fix, verifies it inside an isolated Docker sandbox, pauses for **human approval**, and opens a Pull Request—without ever merging automatically.
+
+---
+
+## Key Capabilities
+
+- **Issue & Context Ingestion:** Fetches issue description, labels, and discussion comments via the GitHub REST API.
+- **Codebase Exploration & Root-Cause Analysis:** Clones the target repository into an isolated workspace and identifies relevant files, symbols, and dependencies.
+- **Iterative Fix & Sandbox Verification:** Generates code changes and runs tests inside a hardened, network-isolated Docker container with automatic retry up to a configurable limit.
+- **Human-in-the-Loop (HITL) Gate:** Uses LangGraph `interrupt()` and persistent checkpoints to pause after tests pass, requiring explicit human approval before any branch is pushed or PR is opened.
+- **Safe PR Creation:** Creates a feature branch, commits changes, pushes, and opens a GitHub Pull Request so GitHub Actions CI can run. **Never merges a PR automatically.**
+
+---
+
+## Documentation Map
+
+| Document | Purpose |
+| :--- | :--- |
+| [PROJECT_BRIEF.md](PROJECT_BRIEF.md) | Problem statement, goals, scope, and non-goals |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | System architecture, LangGraph state machine, and component boundaries |
+| [TECH_STACK.md](TECH_STACK.md) | Selected technologies, versions, and rationale |
+| [TASKS.md](TASKS.md) | Phased implementation roadmap with task-level acceptance criteria |
+| [AGENTS.md](AGENTS.md) | Mandatory workflow instructions for Kiro CLI |
+| [SECURITY.md](SECURITY.md) | Docker sandboxing rules, secret handling, and GitHub safety boundaries |
+| [TESTING.md](TESTING.md) | Unit, integration, sandbox, and CI testing strategy |
+| [API_CONTRACTS.md](API_CONTRACTS.md) | FastAPI endpoints, request/response schemas, and agent interfaces |
+| [DATABASE_DESIGN.md](DATABASE_DESIGN.md) | Relational schema and LangGraph checkpointer persistence |
+
+---
+
+## Prerequisites
+
+- **Python** 3.12+
+- **Docker** Engine / Docker Desktop (for isolated test execution)
+- **Git** 2.40+
+- **Kiro CLI** (`kiro-cli`) for AI-assisted incremental development
+- **GitHub Personal Access Token** (or GitHub App token) with `repo` scope for target repositories
+- **LLM API Key** (e.g., Anthropic or OpenAI, configured via environment variables)
+
+---
+
+## Quick Start (Development Setup)
+
+1. **Clone the repository and configure environment variables:**
+   ```bash
+   cp .env.example .env
+   # Edit .env with your GITHUB_TOKEN and LLM API key
+   ```
+
+2. **Create a virtual environment and install dependencies:**
+   ```bash
+   python -m venv .venv
+   # Linux/macOS: source .venv/bin/activate
+   # Windows PowerShell: .venv\Scripts\Activate.ps1
+   pip install -e ".[dev]"
+   ```
+
+3. **Start working with Kiro CLI:**
+   ```bash
+   kiro-cli
+   ```
+   Follow the task roadmap in [TASKS.md](TASKS.md) starting from `TASK-001`. Kiro CLI automatically loads [AGENTS.md](AGENTS.md) and `.kiro/steering/` rules.
+
+---
+
+## Safety Guarantee
+
+> **Human-in-the-Loop Enforcement:** The agent is strictly prohibited from merging Pull Requests, pushing directly to `main`, or bypassing branch protection rules. Every PR requires human review and passing GitHub Actions CI checks.

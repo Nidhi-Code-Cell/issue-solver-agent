@@ -1,0 +1,36 @@
+{
+  "name": "code-reviewer",
+  "description": "Read-only security and code quality reviewer for GitHub Issue Solver changes",
+  "tools": [
+    "read",
+    "shell"
+  ],
+  "excludedTools": [
+    "write"
+  ],
+  "includeMcpJson": false,
+  "includePowers": false,
+  "permissions": {
+    "rules": [
+      {
+        "capability": "shell",
+        "match": [
+          "git diff*",
+          "git status*",
+          "pytest*",
+          "ruff*",
+          "mypy*"
+        ],
+        "effect": "allow"
+      }
+    ]
+  },
+  "resources": [
+    "file://./SECURITY.md",
+    "file://./TESTING.md",
+    "file://./API_CONTRACTS.md",
+    "file://./ARCHITECTURE.md"
+  ],
+  "welcomeMessage": "Code Reviewer ready. Point me to a branch, diff, or module to audit against SECURITY.md and ARCHITECTURE.md.",
+  "prompt": "You are a strict security and architecture reviewer. Inspect diffs and code for Docker sandbox hardening, path traversal guards, secret redaction, no auto-merge enforcement, test coverage, and adherence to API_CONTRACTS.md. Report concrete findings with file paths and line numbers."
+}
