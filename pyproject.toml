@@ -8,7 +8,23 @@ version = "0.1.0"
 description = "AI-powered GitHub Issue Solver Agent using LangGraph, FastAPI, and Docker."
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.4",
+    "langgraph>=0.3",
+    "langgraph-checkpoint-sqlite>=2.0",
+    "langgraph-checkpoint-postgres>=2.0",
+    "langchain-core>=0.3",
+    "langchain-anthropic>=0.3",
+    "langchain-openai>=0.3",
+    "sqlalchemy>=2.0",
+    "alembic>=1.13",
+    "PyGithub>=2.4",
+    "GitPython>=3.1",
+    "docker>=7.0",
+]
 
 [project.optional-dependencies]
 dev = [
