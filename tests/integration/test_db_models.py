@@ -135,3 +135,12 @@ def test_get_engine_uses_settings_database_url(
     finally:
         get_settings.cache_clear()
         session_module.get_engine.cache_clear()
+
+
+def test_postgres_engine_is_created_lazily_without_a_server() -> None:
+    # create_engine does not connect until first use, so no live PostgreSQL is needed.
+    engine = create_db_engine("postgresql+psycopg://user:pass@localhost:5432/issue_solver")
+
+    assert engine.dialect.name == "postgresql"
+    assert engine.pool._pre_ping is True  # type: ignore[attr-defined]
+    engine.dispose()
