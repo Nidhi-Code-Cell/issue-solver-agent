@@ -7,6 +7,7 @@ Everything here handles untrusted content (repository files and LLM-generated di
 * repository code is never executed (tests run in the Docker sandbox, not here).
 """
 
+import base64
 import logging
 import os
 import re
@@ -19,7 +20,8 @@ from typing import Any
 
 from issue_solver.core.config import Settings
 from issue_solver.core.exceptions import GitHubClientError, PatchApplicationError
-from issue_solver.github.client import parse_repo_url
+from issue_solver.core.logging import SecretRedactor
+from issue_solver.github.client import parse_repo_url, validate_branch_name
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +33,20 @@ GIT_TIMEOUT_SECONDS = 60
 MAX_LISTED_FILES = 1000
 MAX_READ_BYTES = 100_000
 MAX_DIFF_BYTES = 1_000_000
+PUSH_TIMEOUT_SECONDS = 120
+MAX_COMMIT_MESSAGE_CHARS = 2_000
+_AGENT_NAME = "Issue Solver Agent"
+_AGENT_EMAIL = "issue-solver-agent@users.noreply.github.com"
+# Build/test artifacts the sandbox may leave behind; never commit these.
+_ARTIFACT_PATTERNS = (
+    "__pycache__/",
+    "*.py[cod]",
+    ".pytest_cache/",
+    ".mypy_cache/",
+    ".ruff_cache/",
+    ".coverage",
+    "htmlcov/",
+)
 _ERROR_TEXT_LIMIT = 500
 
 
@@ -234,6 +250,77 @@ class WorkspaceManager:
         result = self._git(["diff", "--no-color", "--no-ext-diff", "--no-textconv"], check=True)
         return result.stdout.decode("utf-8", errors="replace")
 
+    # -- branch, commit, push ----------------------------------------------------------------
+
+    def create_branch_and_push(
+        self, branch_name: str, commit_message: str, token: str | None = None
+    ) -> str:
+        """Commit all changes on a new feature branch and push it. Returns the commit SHA.
+
+        Only ``fix/issue-<n>-<run id prefix>`` branches are allowed, so ``main``/``master`` can
+        never be pushed. The push is never forced. The token (if given) reaches git only
+        through the push process environment, never through its arguments.
+        """
+        validate_branch_name(branch_name)
+        message = commit_message.strip()
+        if not message or len(message) > MAX_COMMIT_MESSAGE_CHARS:
+            raise PatchApplicationError("Commit message is empty or too long")
+        auth_env = self._push_auth_env(token)
+
+        self._ignore_build_artifacts()
+        self._git(["add", "--all"], check=True)
+        if self._git(["diff", "--cached", "--quiet"]).returncode == 0:
+            raise PatchApplicationError("No changes to commit")
+        self._git(["checkout", "-b", branch_name], check=True)
+        self._git(
+            ["commit", "--no-verify", "--no-gpg-sign", "-m", message],
+            check=True,
+            extra_env={
+                "GIT_AUTHOR_NAME": _AGENT_NAME,
+                "GIT_AUTHOR_EMAIL": _AGENT_EMAIL,
+                "GIT_COMMITTER_NAME": _AGENT_NAME,
+                "GIT_COMMITTER_EMAIL": _AGENT_EMAIL,
+            },
+        )
+
+        refspec = f"refs/heads/{branch_name}:refs/heads/{branch_name}"
+        result = self._git(
+            ["push", "--no-verify", "origin", refspec],
+            extra_env=auth_env,
+            timeout=PUSH_TIMEOUT_SECONDS,
+        )
+        if result.returncode != 0:
+            secrets = [token, auth_env.get("GIT_CONFIG_VALUE_0", "")] if token else []
+            detail = SecretRedactor([s for s in secrets if s]).redact(_short(result.stderr))
+            raise GitHubClientError(f"git push failed: {detail}")
+
+        sha = self._git(["rev-parse", "HEAD"], check=True).stdout.decode().strip()
+        logger.info("Pushed branch %s (%s)", branch_name, sha[:8])
+        return sha
+
+    def _push_auth_env(self, token: str | None) -> dict[str, str]:
+        """Build git config env that sends the token as an HTTP header, https GitHub only."""
+        if not token:
+            return {}
+        origin = self._git(["remote", "get-url", "origin"], check=True).stdout.decode().strip()
+        parse_repo_url(origin)  # refuse to send the token anywhere but https://github.com
+        credentials = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        return {
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "http.extraheader",
+            "GIT_CONFIG_VALUE_0": f"Authorization: Basic {credentials}",
+        }
+
+    def _ignore_build_artifacts(self) -> None:
+        """Locally (not in the repo) ignore sandbox leftovers such as ``__pycache__``."""
+        exclude = self.repo_path / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        existing = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
+        missing = [p for p in _ARTIFACT_PATTERNS if p not in existing.splitlines()]
+        if missing:
+            separator = "" if not existing or existing.endswith("\n") else "\n"
+            exclude.write_text(existing + separator + "\n".join(missing) + "\n", encoding="utf-8")
+
     # -- git helper ---------------------------------------------------------------------------
 
     def _git(
@@ -241,6 +328,8 @@ class WorkspaceManager:
         args: list[str],
         input_bytes: bytes | None = None,
         check: bool = False,
+        extra_env: dict[str, str] | None = None,
+        timeout: int = GIT_TIMEOUT_SECONDS,
     ) -> subprocess.CompletedProcess[bytes]:
         try:
             result = subprocess.run(  # fixed argv, no shell
@@ -248,8 +337,8 @@ class WorkspaceManager:
                 cwd=self.repo_path,
                 input=input_bytes,
                 capture_output=True,
-                timeout=GIT_TIMEOUT_SECONDS,
-                env=_git_env(),
+                timeout=timeout,
+                env=_git_env(extra_env),
                 check=False,
             )
         except subprocess.TimeoutExpired as exc:
