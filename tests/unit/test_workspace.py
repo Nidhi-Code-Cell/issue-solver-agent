@@ -57,7 +57,7 @@ def manager(tmp_path: Path, origin: Path) -> Iterator[WorkspaceManager]:
     """Manager whose network clone is replaced by a clone of the local origin repo."""
     mgr = WorkspaceManager(tmp_path / "workspaces")
 
-    def local_clone(_clone_url: str, dest: Path) -> None:
+    def local_clone(_clone_url: str, dest: Path, _auth_env: dict[str, str] | None = None) -> None:
         subprocess.run(
             ["git", "clone", "-q", "-c", "core.autocrlf=false", str(origin), str(dest)],
             check=True,
@@ -130,6 +130,28 @@ def test_real_clone_command_is_shallow_hardened_and_secret_free(
     assert env["GIT_TERMINAL_PROMPT"] == "0"
     assert "GITHUB_TOKEN" not in env
     assert "OPENAI_API_KEY" not in env
+
+
+def test_clone_with_token_passes_it_only_via_env_and_redacts_errors(tmp_path: Path) -> None:
+    with patch.object(workspace_module.subprocess, "run") as run:
+        run.return_value = MagicMock(returncode=0)
+        WorkspaceManager(tmp_path / "ws").clone_repo(REPO_URL, RUN_ID, token="ghp_privaterepo123")
+
+    command, env = run.call_args.args[0], run.call_args.kwargs["env"]
+    assert not any("ghp_privaterepo123" in part for part in command)
+    assert env["GIT_CONFIG_KEY_0"] == "http.extraheader"
+    assert env["GIT_CONFIG_VALUE_0"].startswith("Authorization: Basic ")
+    assert env["GIT_ALLOW_PROTOCOL"] == "https"
+
+    header = env["GIT_CONFIG_VALUE_0"]
+    with (
+        patch.object(workspace_module.subprocess, "run") as run,
+        pytest.raises(GitHubClientError) as info,
+    ):
+        run.return_value = MagicMock(returncode=128, stderr=f"fatal: bad {header}".encode())
+        WorkspaceManager(tmp_path / "ws2").clone_repo(REPO_URL, RUN_ID, token="ghp_privaterepo123")
+    assert header not in str(info.value)
+    assert "REDACTED" in str(info.value)
 
 
 def test_clone_failure_is_wrapped_and_leaves_no_directory(tmp_path: Path) -> None:
