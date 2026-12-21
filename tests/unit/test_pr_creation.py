@@ -67,7 +67,7 @@ def remote(tmp_path: Path) -> Path:
 def workspace(tmp_path: Path, remote: Path) -> Iterator[WorkspaceManager]:
     manager = WorkspaceManager(tmp_path / "workspaces")
 
-    def local_clone(_clone_url: str, dest: Path) -> None:
+    def local_clone(_clone_url: str, dest: Path, _auth_env: dict[str, str] | None = None) -> None:
         _git(tmp_path, "clone", "-q", "-c", "core.autocrlf=false", str(remote), str(dest))
 
     with patch.object(manager, "_clone", side_effect=local_clone):

@@ -105,6 +105,16 @@ def _diff_paths(diff_text: str) -> list[str]:
     return paths
 
 
+def _token_header_env(token: str) -> dict[str, str]:
+    """Git config (via env, not argv) that sends ``token`` as an HTTP Authorization header."""
+    credentials = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+    return {
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "http.extraheader",
+        "GIT_CONFIG_VALUE_0": f"Authorization: Basic {credentials}",
+    }
+
+
 def _on_rmtree_error(func: Callable[..., Any], path: str, _exc: object) -> None:
     """Git marks object files read-only; make them writable so Windows can delete them."""
     os.chmod(path, stat.S_IWRITE)
@@ -143,19 +153,23 @@ class WorkspaceManager:
         self._repo_path = path
         return path
 
-    def clone_repo(self, repo_url: str, run_id: str) -> Path:
-        """Shallow-clone a validated GitHub repository into the run's workspace."""
+    def clone_repo(self, repo_url: str, run_id: str, token: str | None = None) -> Path:
+        """Shallow-clone a validated GitHub repository into the run's workspace.
+
+        ``token`` is only needed for private repositories. It is sent for this one git process
+        via its environment and is never written to the clone's config or the command line.
+        """
         repo_ref = parse_repo_url(repo_url)  # rejects file://, ssh://, other hosts
         dest = self._path_for(run_id)
         if dest.exists():
             raise PatchApplicationError(f"Workspace already exists for run {run_id}")
 
-        self._clone(repo_ref.clone_url, dest)
+        self._clone(repo_ref.clone_url, dest, _token_header_env(token) if token else None)
         self._repo_path = dest
         logger.info("Cloned %s into workspace for run %s", repo_ref.full_name, run_id)
         return dest
 
-    def _clone(self, clone_url: str, dest: Path) -> None:
+    def _clone(self, clone_url: str, dest: Path, auth_env: dict[str, str] | None = None) -> None:
         command = [
             "git",
             "clone",
@@ -173,7 +187,7 @@ class WorkspaceManager:
                 command,
                 capture_output=True,
                 timeout=CLONE_TIMEOUT_SECONDS,
-                env=_git_env({"GIT_ALLOW_PROTOCOL": "https"}),
+                env=_git_env({"GIT_ALLOW_PROTOCOL": "https", **(auth_env or {})}),
                 check=False,
             )
         except subprocess.TimeoutExpired as exc:
@@ -181,7 +195,10 @@ class WorkspaceManager:
             raise GitHubClientError("git clone timed out") from exc
         if result.returncode != 0:
             shutil.rmtree(dest, ignore_errors=True, onexc=_on_rmtree_error)
-            raise GitHubClientError(f"git clone failed: {_short(result.stderr)}")
+            detail = SecretRedactor(auth_env.values() if auth_env else ()).redact(
+                _short(result.stderr)
+            )
+            raise GitHubClientError(f"git clone failed: {detail}")
 
     def cleanup(self, run_id: str) -> None:
         """Delete the run's workspace. Safe to call when it does not exist."""
@@ -304,12 +321,7 @@ class WorkspaceManager:
             return {}
         origin = self._git(["remote", "get-url", "origin"], check=True).stdout.decode().strip()
         parse_repo_url(origin)  # refuse to send the token anywhere but https://github.com
-        credentials = base64.b64encode(f"x-access-token:{token}".encode()).decode()
-        return {
-            "GIT_CONFIG_COUNT": "1",
-            "GIT_CONFIG_KEY_0": "http.extraheader",
-            "GIT_CONFIG_VALUE_0": f"Authorization: Basic {credentials}",
-        }
+        return _token_header_env(token)
 
     def _ignore_build_artifacts(self) -> None:
         """Locally (not in the repo) ignore sandbox leftovers such as ``__pycache__``."""
