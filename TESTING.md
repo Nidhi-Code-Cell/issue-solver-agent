@@ -44,3 +44,23 @@ pytest -m "not docker" --cov=src/issue_solver --cov-report=term-missing
 # Run live Docker sandbox tests (requires Docker daemon running)
 pytest -m docker
 ```
+
+### Sandbox image build check (TASK-009)
+
+`docker/sandbox/Dockerfile` is verified in two ways:
+
+1. **Static checks (no Docker, run in CI):** `tests/unit/test_sandbox_dockerfile.py` parses the
+   Dockerfile and asserts the `SECURITY.md` rules: `python:3.12-slim`, final `USER 10001:10001`,
+   `git` and `pytest` installed, `/workspace` owned by the sandbox user, no `COPY`/`ADD`, no
+   secrets.
+2. **Live build check (needs Docker Desktop running):** `tests/sandbox/test_sandbox_image.py`
+   builds the image and runs it under the full hardening flags (read-only root, tmpfs `/tmp`,
+   no capabilities, no network). It confirms `whoami` returns `sandboxuser`, UID/GID are
+   `10001`, `pytest` runs a mounted workspace, and the root filesystem is read-only.
+
+Manual build and smoke check:
+
+```bash
+docker build -t issue-solver-sandbox:latest docker/sandbox
+docker run --rm issue-solver-sandbox:latest whoami   # -> sandboxuser
+```
