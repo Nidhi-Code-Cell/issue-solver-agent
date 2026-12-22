@@ -24,6 +24,7 @@ from issue_solver.db.models import RunStatus
 from issue_solver.db.repository import RunRepository
 from issue_solver.github.client import GitHubClient
 from issue_solver.github.workspace import WorkspaceManager
+from issue_solver.sandbox.runner import DockerSandboxRunner
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +49,8 @@ class NodeDeps:
     llm: BaseChatModel
     # Only needed to clone private repositories; kept out of reprs and logs.
     github_token: str | None = field(default=None, repr=False)
+    # Only the verification nodes run tests; the earlier nodes never touch it.
+    sandbox: DockerSandboxRunner | None = None
 
 
 def short_message(value: object, limit: int = _MAX_MESSAGE_CHARS) -> str:
