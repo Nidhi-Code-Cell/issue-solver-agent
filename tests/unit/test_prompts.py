@@ -15,6 +15,7 @@ from issue_solver.agent.prompts import (
     PATCH_SYSTEM_PROMPT,
     DiagnosisPlan,
     FailureAnalysis,
+    FileEdit,
     PatchProposal,
     build_diagnosis_messages,
     build_failure_analysis_messages,
@@ -115,13 +116,19 @@ def test_diagnosis_prompt_contains_issue_and_file_list() -> None:
     assert 'source="repository_file_list"' in text
 
 
-def test_patch_prompt_demands_a_diff_and_includes_files() -> None:
+def test_patch_prompt_asks_for_exact_text_edits_not_a_diff_and_includes_files() -> None:
     messages = _patch()
+    system = str(messages[0].content)
 
-    assert "unified diff" in messages[0].content
-    assert "git apply" in messages[0].content
+    assert "exact text edits" in system
+    assert "search:" in system and "replace:" in system
+    assert "character for character" in system
+    assert "exactly ONE place" in " ".join(system.split())
+    assert "no diffs" in system
+    assert "git apply" not in system  # the model no longer writes diff syntax
     assert 'source="file/src/app.py"' in messages[1].content
     assert "x = 1" in messages[1].content
+    assert "Propose edits" in str(messages[1].content)
     assert "previous patch" not in messages[1].content
 
 
@@ -347,37 +354,67 @@ def test_diagnosis_plan_rejects_oversized_text() -> None:
 # --- structured output: PatchProposal -------------------------------------------------------
 
 
-def test_patch_proposal_accepts_a_unified_diff() -> None:
-    assert PatchProposal(diff=GOOD_DIFF).diff == GOOD_DIFF
+def test_patch_proposal_accepts_edits() -> None:
+    proposal = PatchProposal(
+        edits=[
+            FileEdit(path="src/app.py", search="x = 1", replace="x = 2"),
+            FileEdit(path="./tests/test_new.py", search="", replace="def test_x(): ...\n"),
+        ]
+    )
+
+    assert [e.path for e in proposal.edits] == ["src/app.py", "tests/test_new.py"]
+    assert proposal.edits[1].search == ""
 
 
-def test_patch_proposal_strips_markdown_fences() -> None:
-    for fence in ("```diff", "```", "```patch"):
-        proposal = PatchProposal(diff=f"{fence}\n{GOOD_DIFF}```")
-
-        assert proposal.diff == GOOD_DIFF
-
-
-def test_patch_proposal_normalizes_line_endings_and_trailing_newline() -> None:
-    proposal = PatchProposal(diff=GOOD_DIFF.replace("\n", "\r\n").rstrip())
-
-    assert proposal.diff == GOOD_DIFF
-    assert "\r" not in proposal.diff
-
-
-def test_patch_proposal_accepts_new_file_diffs() -> None:
-    diff = "--- /dev/null\n+++ b/new.py\n@@ -0,0 +1 @@\n+x = 1\n"
-
-    assert PatchProposal(diff=diff).diff == diff
+def test_patch_proposal_requires_at_least_one_edit_and_caps_the_count() -> None:
+    with pytest.raises(ValidationError):
+        PatchProposal(edits=[])
+    too_many = [FileEdit(path=f"f{i}.py", search="a", replace="b") for i in range(21)]
+    with pytest.raises(ValidationError):
+        PatchProposal(edits=too_many)
 
 
 @pytest.mark.parametrize(
-    "diff",
-    ["", "here is a fix:\nuse x = 2", "--- a/x\nno plus header", "+++ b/x\nno minus header"],
+    "path",
+    [
+        "../x.py",
+        "src/../../x.py",
+        "/etc/passwd",
+        "C:\\x.py",
+        "src\\x.py",
+        ".git/config",
+        "a/.GIT/hooks/pre-commit",
+        ".github/workflows/ci.yml",
+        ".GitHub/workflows/ci.yml",
+        "has space.py",
+        "new\nline.py",
+        "tab\t.py",
+        "nul\x00.py",
+        "",
+        "   ",
+    ],
 )
-def test_patch_proposal_rejects_non_diffs(diff: str) -> None:
+def test_edit_paths_must_be_safe(path: str) -> None:
     with pytest.raises(ValidationError):
-        PatchProposal(diff=diff)
+        FileEdit(path=path, search="a", replace="b")
+
+
+def test_edit_text_limits_and_nul_bytes_are_enforced() -> None:
+    with pytest.raises(ValidationError):
+        FileEdit(path="a.py", search="x" * (prompts.MAX_SEARCH_CHARS + 1), replace="b")
+    with pytest.raises(ValidationError):
+        FileEdit(path="a.py", search="a", replace="x" * (prompts.MAX_REPLACE_CHARS + 1))
+    with pytest.raises(ValidationError):
+        FileEdit(path="a.py", search="a\x00", replace="b")
+    with pytest.raises(ValidationError):
+        FileEdit(path="a.py", search="a", replace="b\x00")
+
+
+def test_edit_text_is_kept_exactly_including_whitespace() -> None:
+    edit = FileEdit(path="a.py", search="    indented\n", replace="  \tmixed  \n")
+
+    assert edit.search == "    indented\n"
+    assert edit.replace == "  \tmixed  \n"
 
 
 # --- structured output: FailureAnalysis -----------------------------------------------------
@@ -394,7 +431,7 @@ def test_failure_analysis_requires_both_fields() -> None:
 # --- schemas work with provider structured-output APIs --------------------------------------
 
 
-@pytest.mark.parametrize("schema", [DiagnosisPlan, PatchProposal, FailureAnalysis])
+@pytest.mark.parametrize("schema", [DiagnosisPlan, PatchProposal, FileEdit, FailureAnalysis])
 def test_schemas_export_valid_json_schema(schema: type) -> None:
     exported = schema.model_json_schema()  # type: ignore[attr-defined]
 
