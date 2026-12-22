@@ -23,3 +23,7 @@ class RunNotFoundError(IssueSolverError):
 
 class InvalidStateTransitionError(IssueSolverError):
     """Raised when a run is asked to move to a state it cannot reach."""
+
+
+class LLMConfigurationError(IssueSolverError):
+    """Raised when the LLM provider or its API key is missing or unusable."""

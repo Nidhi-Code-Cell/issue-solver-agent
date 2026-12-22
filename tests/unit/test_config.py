@@ -10,6 +10,7 @@ ENV_VARS = [
     "LLM_PROVIDER",
     "LLM_MODEL",
     "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
     "OPENAI_API_KEY",
     "DATABASE_URL",
     "CHECKPOINT_DB_PATH",
@@ -36,7 +37,9 @@ def test_defaults_load_without_optional_keys() -> None:
     assert settings.github_token is None
     assert settings.anthropic_api_key is None
     assert settings.openai_api_key is None
-    assert settings.llm_provider == "anthropic"
+    assert settings.llm_provider == "gemini"
+    assert settings.llm_model is None
+    assert settings.gemini_api_key is None
     assert settings.database_url == "sqlite:///./data/issue_solver.db"
     assert settings.sandbox_image == "issue-solver-sandbox:latest"
     assert settings.sandbox_timeout_seconds == 120

@@ -21,10 +21,12 @@ class Settings(BaseSettings):
     github_token: SecretStr | None = None
 
     # LLM provider
-    llm_provider: Literal["anthropic", "openai"] = "anthropic"
-    llm_model: str = "claude-sonnet-4-6"
+    llm_provider: Literal["anthropic", "openai", "gemini"] = "gemini"
+    # Blank means "use the default model for the chosen provider" (see agent/llm.py).
+    llm_model: str | None = None
     anthropic_api_key: SecretStr | None = None
     openai_api_key: SecretStr | None = None
+    gemini_api_key: SecretStr | None = None
 
     # Database & checkpointer
     database_url: str = "sqlite:///./data/issue_solver.db"
@@ -42,10 +44,17 @@ class Settings(BaseSettings):
     workspace_root: Path = Path("./workspaces")
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
 
-    @field_validator("github_token", "anthropic_api_key", "openai_api_key", mode="before")
+    @field_validator(
+        "github_token",
+        "anthropic_api_key",
+        "openai_api_key",
+        "gemini_api_key",
+        "llm_model",
+        mode="before",
+    )
     @classmethod
     def _empty_secret_to_none(cls, value: Any) -> Any:
-        """Treat blank values such as ``OPENAI_API_KEY=`` as unset."""
+        """Treat blank values such as ``OPENAI_API_KEY=`` or ``LLM_MODEL=`` as unset."""
         if isinstance(value, str) and not value.strip():
             return None
         return value
