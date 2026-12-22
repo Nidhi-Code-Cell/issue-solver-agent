@@ -52,6 +52,18 @@ python_version = "3.12"
 strict = true
 mypy_path = "src"
 
+# docker-py ships no py.typed marker. Follow it anyway: otherwise mypy resolves `docker` to the
+# repo's own plain ./docker/ folder (Dockerfiles) instead of the installed library.
+[[tool.mypy.overrides]]
+module = ["docker", "docker.*"]
+follow_untyped_imports = true
+implicit_reexport = true
+
+# Only the sandbox runner talks to docker-py, whose methods are unannotated.
+[[tool.mypy.overrides]]
+module = ["issue_solver.sandbox.runner"]
+disallow_untyped_calls = false
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"

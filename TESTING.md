@@ -64,3 +64,17 @@ Manual build and smoke check:
 docker build -t issue-solver-sandbox:latest docker/sandbox
 docker run --rm issue-solver-sandbox:latest whoami   # -> sandboxuser
 ```
+
+### Sandbox runner smoke tests (TASK-010)
+
+`tests/sandbox/test_sandbox_smoke.py` runs `DockerSandboxRunner` against real Docker with
+hostile test files (infinite loop, memory hog, fork bomb, network and filesystem writes, host
+secrets). Build the image first, then run:
+
+```bash
+docker build -t issue-solver-sandbox:latest docker/sandbox
+pytest -m docker tests/sandbox/test_sandbox_smoke.py
+```
+
+The unit tests in `tests/unit/test_sandbox_runner.py` mock `docker.from_env()` and assert that
+every `SECURITY.md` flag is passed and that the container is always removed.
