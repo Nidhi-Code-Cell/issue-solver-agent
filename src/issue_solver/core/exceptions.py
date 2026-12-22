@@ -27,3 +27,11 @@ class InvalidStateTransitionError(IssueSolverError):
 
 class LLMConfigurationError(IssueSolverError):
     """Raised when the LLM provider or its API key is missing or unusable."""
+
+
+class LLMError(IssueSolverError):
+    """Raised when an LLM request fails (network, quota, provider outage)."""
+
+
+class LLMOutputError(LLMError):
+    """Raised when the model answers, but not in the expected structured format."""

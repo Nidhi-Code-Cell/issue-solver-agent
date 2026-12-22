@@ -261,6 +261,15 @@ class WorkspaceManager:
             if result.returncode != 0:
                 raise PatchApplicationError(f"Patch failed to apply: {_short(result.stderr)}")
 
+    def reset_changes(self) -> None:
+        """Discard every change (edits, new files, staged state) and return to a clean checkout.
+
+        Needed before applying a replacement patch after failed tests. Only touches this run's
+        workspace; ``.git`` itself and the checked-out commit are left alone.
+        """
+        self._git(["reset", "--hard", "HEAD"], check=True)
+        self._git(["clean", "-fd"], check=True)
+
     def get_diff(self) -> str:
         """Return the unified diff of all changes (including new files) against HEAD."""
         self._git(["add", "--intent-to-add", "--all"], check=True)
