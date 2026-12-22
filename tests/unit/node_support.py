@@ -17,6 +17,7 @@ from issue_solver.db.repository import RunRepository
 from issue_solver.github.client import GitHubClient
 from issue_solver.github.schemas import IssueContext
 from issue_solver.github.workspace import WorkspaceManager
+from issue_solver.sandbox.runner import DockerSandboxRunner, SandboxResult
 
 REPO_URL = "https://github.com/octocat/hello-world"
 RUN_ID = "11111111-2222-3333-4444-555555555555"
@@ -198,6 +199,7 @@ def build_deps(
     llm: ScriptedChatModel | None = None,
     github: MagicMock | None = None,
     token: str | None = None,
+    sandbox: MagicMock | None = None,
 ) -> NodeDeps:
     return NodeDeps(
         repository=repository,
@@ -205,6 +207,7 @@ def build_deps(
         workspace=workspace,
         llm=llm or scripted_llm(),
         github_token=token,
+        sandbox=sandbox,  # type: ignore[arg-type]
     )
 
 
@@ -215,3 +218,48 @@ def events_of(repository: RunRepository, node: str | None = None) -> list[tuple[
         for e in run.events
         if node is None or e.node_name == node
     ]
+
+
+# --- sandbox ---------------------------------------------------------------------------------
+
+
+def sandbox_result(passed: bool = True, **overrides: Any) -> SandboxResult:
+    values: dict[str, Any] = {
+        "passed": passed,
+        "exit_code": 0 if passed else 1,
+        "timed_out": False,
+        "oom_killed": False,
+        "output": "3 passed in 0.05s" if passed else "1 failed, 2 passed in 0.05s",
+        "summary": "" if passed else "FAILED test_x.py::test_a - assert 1 == 2",
+        "duration_seconds": 1.5,
+    }
+    values.update(overrides)
+    return SandboxResult(**values)
+
+
+def fake_sandbox(*results: Any) -> MagicMock:
+    """A runner double: yields the given results (or raises exceptions) one call at a time."""
+    sandbox = MagicMock(spec=DockerSandboxRunner)
+    sandbox.run_tests.side_effect = list(results)
+    return sandbox
+
+
+def content_based_sandbox(workspace_root: Path, fixed_marker: str) -> MagicMock:
+    """A runner double whose verdict depends on what is really in the workspace.
+
+    Tests "pass" only when ``pagination.py`` contains ``fixed_marker``, so a loop test proves the
+    patch really reached the files the sandbox would mount.
+    """
+    sandbox = MagicMock(spec=DockerSandboxRunner)
+
+    def run(workspace_path: str, command: str, timeout_seconds: int | None = None) -> SandboxResult:
+        text = (Path(workspace_path) / "pagination.py").read_text()
+        ok = fixed_marker in text
+        return sandbox_result(
+            ok,
+            output=f"saw: {text.splitlines()[3].strip()}",
+            summary="" if ok else "FAILED test_pagination.py::test_last_partial_page",
+        )
+
+    sandbox.run_tests.side_effect = run
+    return sandbox
