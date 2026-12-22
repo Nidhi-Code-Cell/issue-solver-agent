@@ -438,6 +438,61 @@ def test_get_diff_failure_is_wrapped(cloned: WorkspaceManager) -> None:
             cloned.get_diff()
 
 
+# --- reset_changes --------------------------------------------------------------------------
+
+
+def test_reset_changes_discards_edits_new_files_and_staged_state(
+    cloned: WorkspaceManager,
+) -> None:
+    root = cloned.repo_path
+    cloned.apply_unified_diff(FIX_DIFF)
+    cloned.apply_unified_diff(NEW_FILE_DIFF)
+    (root / "README.md").write_bytes(b"# changed\n")
+    (root / "scratch").mkdir()
+    (root / "scratch" / "tmp.txt").write_text("x")
+    cloned.get_diff()  # stages intent-to-add entries for the new files
+
+    cloned.reset_changes()
+
+    assert (root / "src" / "app.py").read_text() == APP_PY
+    assert (root / "README.md").read_bytes() == b"# hello\n"
+    assert not (root / "src" / "new.py").exists()
+    assert not (root / "scratch").exists()
+    assert cloned.get_diff() == ""
+
+
+def test_reset_changes_on_a_clean_workspace_is_a_no_op(cloned: WorkspaceManager) -> None:
+    cloned.reset_changes()
+    cloned.reset_changes()
+
+    assert cloned.get_diff() == ""
+    assert cloned.list_files() == ["README.md", "src/app.py"]
+
+
+def test_reset_changes_keeps_the_git_directory_and_allows_a_new_patch(
+    cloned: WorkspaceManager,
+) -> None:
+    cloned.apply_unified_diff(FIX_DIFF)
+
+    cloned.reset_changes()
+    cloned.apply_unified_diff(FIX_DIFF)
+
+    assert (cloned.repo_path / ".git").is_dir()
+    assert "return a + b" in cloned.read_file_safe("src/app.py")
+
+
+def test_reset_changes_requires_an_active_workspace(tmp_path: Path) -> None:
+    with pytest.raises(PatchApplicationError, match="No active workspace"):
+        WorkspaceManager(tmp_path).reset_changes()
+
+
+def test_reset_changes_failure_is_wrapped(cloned: WorkspaceManager) -> None:
+    with patch.object(workspace_module.subprocess, "run") as run:
+        run.return_value = MagicMock(returncode=128, stderr=b"fatal: unable to reset")
+        with pytest.raises(PatchApplicationError, match="unable to reset"):
+            cloned.reset_changes()
+
+
 # --- _diff_paths ----------------------------------------------------------------------------
 
 

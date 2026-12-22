@@ -166,7 +166,7 @@ This document breaks down the **GitHub Issue Solver AI Agent** into small, indep
 - **What to Implement:**
   - Create `src/issue_solver/agent/nodes/investigate.py` and `src/issue_solver/agent/nodes/patch.py`.
   - Record `run_events` at each node transition via `RunRepository`.
-- **Expected Files:** `src/issue_solver/agent/nodes/investigate.py`, `src/issue_solver/agent/nodes/patch.py`
+- **Expected Files:** `src/issue_solver/agent/nodes/investigate.py`, `src/issue_solver/agent/nodes/patch.py`, `src/issue_solver/agent/nodes/common.py` (shared dependencies, run-event bookkeeping and the safe LLM call used by every node)
 - **Dependencies:** `TASK-005`, `TASK-007`, `TASK-011`
 - **Acceptance Criteria:**
   - Nodes update `AgentState` and persist `root_cause`, `implementation_plan`, and `diff_patch` to `solve_runs`.
