@@ -5,6 +5,16 @@ from unittest.mock import patch
 
 import pytest
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
+
+from issue_solver.agent.nodes import common
+from issue_solver.agent.nodes.investigate import (
+    diagnose_and_plan,
+    explore_repo,
+    fetch_issue,
+    locate_candidate_files,
+)
+from issue_solver.core.exceptions import GitHubClientError, LLMError, LLMOutputError
+from issue_solver.db.repository import RunRepository
 from node_support import (
     PLAN,
     REPO_URL,
@@ -20,16 +30,6 @@ from node_support import (
     scripted_llm,
     system_text,
 )
-
-from issue_solver.agent.nodes import common
-from issue_solver.agent.nodes.investigate import (
-    diagnose_and_plan,
-    explore_repo,
-    fetch_issue,
-    locate_candidate_files,
-)
-from issue_solver.core.exceptions import GitHubClientError, LLMError, LLMOutputError
-from issue_solver.db.repository import RunRepository
 
 # --- fetch_issue ----------------------------------------------------------------------------
 

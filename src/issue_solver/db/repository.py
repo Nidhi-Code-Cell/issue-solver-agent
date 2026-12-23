@@ -103,6 +103,20 @@ class RunRepository:
                 setattr(run, name, value)
         return run
 
+    def list_events(self, run_id: str) -> list[RunEvent]:
+        """Events of a run, oldest first. Always queried fresh, never from a cached relationship."""
+        self.get_run(run_id)
+        query = select(RunEvent).where(RunEvent.run_id == run_id).order_by(RunEvent.id)
+        return list(self._session.scalars(query))
+
+    def list_approvals(self, run_id: str) -> list[HumanApproval]:
+        """Human decisions for a run, oldest first. Always queried fresh."""
+        self.get_run(run_id)
+        query = (
+            select(HumanApproval).where(HumanApproval.run_id == run_id).order_by(HumanApproval.id)
+        )
+        return list(self._session.scalars(query))
+
     def add_event(self, run_id: str, node_name: str, event_type: str, message: str) -> RunEvent:
         self.get_run(run_id)  # raises RunNotFoundError rather than a raw FK error
         event = RunEvent(

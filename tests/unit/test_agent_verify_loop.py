@@ -6,21 +6,6 @@ from typing import Any
 
 import pytest
 from langgraph.graph import END, START, StateGraph
-from node_support import (
-    FIX_EDIT,
-    PLAN,
-    RUN_ID,
-    build_deps,
-    content_based_sandbox,
-    events_of,
-    fake_sandbox,
-    human_text,
-    local_workspace,
-    make_origin,
-    make_state,
-    sandbox_result,
-    scripted_llm,
-)
 
 from issue_solver.agent.nodes import common
 from issue_solver.agent.nodes.common import NodeDeps
@@ -36,6 +21,21 @@ from issue_solver.agent.nodes.verify import (
 from issue_solver.agent.state import AgentState
 from issue_solver.core.exceptions import SandboxError
 from issue_solver.db.repository import RunRepository
+from node_support import (
+    FIX_EDIT,
+    PLAN,
+    RUN_ID,
+    build_deps,
+    content_based_sandbox,
+    events_of,
+    fake_sandbox,
+    human_text,
+    local_workspace,
+    make_origin,
+    make_state,
+    sandbox_result,
+    scripted_llm,
+)
 
 ANALYSIS = {"analysis": "The last partial page is still short.", "next_steps": "Fix the bound."}
 WRONG_FIX = {"edits": [{**FIX_EDIT, "replace": "    end = start + page_size - 2\n"}]}

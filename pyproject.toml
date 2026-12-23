@@ -67,6 +67,8 @@ disallow_untyped_calls = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Shared test helpers (tests/node_support.py) are imported by both unit and integration tests.
+pythonpath = ["tests"]
 asyncio_mode = "auto"
 markers = [
     "docker: marks tests requiring a running Docker daemon",

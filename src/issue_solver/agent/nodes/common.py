@@ -15,6 +15,7 @@ from typing import Any
 from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import BaseMessage
+from langgraph.errors import GraphBubbleUp
 from pydantic import BaseModel, ValidationError
 
 from issue_solver.agent.state import AgentState
@@ -79,6 +80,8 @@ def run_node(
         message = f"{node_name} failed: {short_message(exc)}"
         _record_failure(deps, run_id, node_name, message)
         return {"error_message": message}
+    except GraphBubbleUp:
+        raise  # a pause (interrupt) is control flow, not a failure
     except Exception as exc:
         _record_failure(deps, run_id, node_name, f"{node_name} crashed: {type(exc).__name__}")
         raise

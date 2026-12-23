@@ -4,13 +4,13 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from node_support import REPO_URL, RUN_ID
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
 from issue_solver.db.models import Base
 from issue_solver.db.repository import RunRepository
 from issue_solver.db.session import SessionLocal, create_db_engine
+from node_support import REPO_URL, RUN_ID
 
 
 @pytest.fixture
