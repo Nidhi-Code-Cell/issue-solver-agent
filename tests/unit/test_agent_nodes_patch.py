@@ -4,6 +4,16 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+
+from issue_solver.agent.nodes import common
+from issue_solver.agent.nodes.investigate import explore_repo
+from issue_solver.agent.nodes.patch import (
+    MAX_EDITABLE_BYTES,
+    MAX_PATCH_ATTEMPTS,
+    generate_and_apply_patch,
+)
+from issue_solver.core.exceptions import PatchApplicationError
+from issue_solver.db.repository import RunRepository
 from node_support import (
     FIX_EDIT,
     PAGINATION,
@@ -17,16 +27,6 @@ from node_support import (
     make_state,
     scripted_llm,
 )
-
-from issue_solver.agent.nodes import common
-from issue_solver.agent.nodes.investigate import explore_repo
-from issue_solver.agent.nodes.patch import (
-    MAX_EDITABLE_BYTES,
-    MAX_PATCH_ATTEMPTS,
-    generate_and_apply_patch,
-)
-from issue_solver.core.exceptions import PatchApplicationError
-from issue_solver.db.repository import RunRepository
 
 FIXED = PAGINATION.replace("page_size - 1", "page_size")
 GOOD = {"edits": [FIX_EDIT]}
