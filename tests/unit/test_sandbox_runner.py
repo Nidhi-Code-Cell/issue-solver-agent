@@ -11,8 +11,11 @@ from issue_solver.core.exceptions import SandboxError
 from issue_solver.sandbox import runner as runner_module
 from issue_solver.sandbox.runner import (
     CONTAINER_ENV,
+    DOCKER_PING_TIMEOUT_SECONDS,
+    DOCKER_SLOW_PING_TIMEOUT_SECONDS,
     MAX_CAPTURE_BYTES,
     DockerSandboxRunner,
+    docker_is_available,
 )
 
 FAILING_OUTPUT = (
@@ -481,3 +484,120 @@ def test_default_client_comes_from_docker_from_env(settings: Settings) -> None:
 
     from_env.assert_called_once_with()
     assert runner._client is from_env.return_value
+
+
+# --- docker_is_available (used by GET /health) ----------------------------------------------
+
+
+def test_docker_is_available_when_the_daemon_answers() -> None:
+    with patch.object(runner_module.docker, "from_env") as from_env:
+        from_env.return_value.ping.return_value = True
+
+        assert docker_is_available() is True
+
+    from_env.assert_called_once_with(timeout=DOCKER_PING_TIMEOUT_SECONDS)
+    from_env.return_value.close.assert_called_once_with()
+
+
+def test_docker_is_unavailable_when_the_ping_is_negative() -> None:
+    with patch.object(runner_module.docker, "from_env") as from_env:
+        from_env.return_value.ping.return_value = False
+
+        assert docker_is_available() is False
+
+
+def test_the_client_is_closed_even_when_the_ping_raises() -> None:
+    with patch.object(runner_module.docker, "from_env") as from_env:
+        from_env.return_value.ping.side_effect = requests.exceptions.ConnectionError("pipe")
+
+        assert docker_is_available() is False
+
+    from_env.return_value.close.assert_called_once_with()
+
+
+def test_an_unreachable_daemon_is_reported_with_the_reason(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with (
+        patch.object(runner_module.docker, "from_env", side_effect=DockerException("no such pipe")),
+        caplog.at_level("WARNING", logger=runner_module.logger.name),
+    ):
+        assert docker_is_available() is False
+
+    assert "Docker is not available: DockerException: no such pipe" in caplog.text
+
+
+def test_the_reason_is_bounded_and_secret_free_enough_for_logs(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    long_error = RuntimeError("x" * 5000)
+    with (
+        patch.object(runner_module.docker, "from_env", side_effect=long_error),
+        caplog.at_level("WARNING", logger=runner_module.logger.name),
+    ):
+        docker_is_available()
+
+    assert len(caplog.text) < 600
+
+
+def test_a_slow_daemon_gets_one_longer_retry_and_is_then_reported_available() -> None:
+    # Seen on Docker Desktop right after it starts: the first answer takes longer than 3 seconds.
+    slow = MagicMock()
+    slow.ping.side_effect = requests.exceptions.ReadTimeout("Read timed out. (read timeout=3)")
+    fast = MagicMock()
+    fast.ping.return_value = True
+
+    with patch.object(runner_module.docker, "from_env", side_effect=[slow, fast]) as from_env:
+        assert docker_is_available() is True
+
+    assert [c.kwargs["timeout"] for c in from_env.call_args_list] == [
+        DOCKER_PING_TIMEOUT_SECONDS,
+        DOCKER_SLOW_PING_TIMEOUT_SECONDS,
+    ]
+    slow.close.assert_called_once_with()  # the first client is not leaked
+
+
+def test_a_daemon_that_never_answers_is_unavailable_after_exactly_one_retry(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    hung = MagicMock()
+    hung.ping.side_effect = requests.exceptions.ReadTimeout("Read timed out.")
+
+    with (
+        patch.object(runner_module.docker, "from_env", return_value=hung) as from_env,
+        caplog.at_level("WARNING", logger=runner_module.logger.name),
+    ):
+        assert docker_is_available() is False
+
+    assert from_env.call_count == 2
+    assert "did not answer in time" in caplog.text
+
+
+def test_a_missing_daemon_is_reported_immediately_without_waiting_for_a_retry() -> None:
+    with patch.object(
+        runner_module.docker, "from_env", side_effect=DockerException("pipe not found")
+    ) as from_env:
+        assert docker_is_available() is False
+
+    assert from_env.call_count == 1
+
+
+def test_a_refused_connection_is_not_retried() -> None:
+    refused = MagicMock()
+    refused.ping.side_effect = requests.exceptions.ConnectionError("refused")
+
+    with patch.object(runner_module.docker, "from_env", return_value=refused) as from_env:
+        assert docker_is_available() is False
+
+    assert from_env.call_count == 1
+    refused.close.assert_called_once_with()
+
+
+def test_a_connect_timeout_is_also_treated_as_slow_not_down() -> None:
+    slow = MagicMock()
+    slow.ping.side_effect = requests.exceptions.ConnectTimeout("connect timed out")
+    fast = MagicMock()
+    fast.ping.return_value = True
+
+    with patch.object(runner_module.docker, "from_env", side_effect=[slow, fast]):
+        assert docker_is_available() is True

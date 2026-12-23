@@ -65,6 +65,31 @@ An AI-powered **GitHub Issue Solver Agent** built with **Python**, **LangGraph**
 
 ---
 
+## Running the API
+
+1. Fill in `.env` (copy `.env.example`): a real `GITHUB_TOKEN`, and the API key for your `LLM_PROVIDER`
+   (for example `GEMINI_API_KEY`). A run fails immediately, with a clear message, if either is missing.
+2. Create the database tables, then start the server (Docker Desktop must be running for tests):
+   ```bash
+   alembic upgrade head
+   uvicorn issue_solver.api.main:app --host 127.0.0.1 --port 8000
+   ```
+3. Open the interactive docs at <http://127.0.0.1:8000/docs>, or use `curl`:
+   ```bash
+   curl -X POST http://127.0.0.1:8000/api/v1/runs -H "Content-Type: application/json" \
+        -d '{"repo_url": "https://github.com/owner/repo", "issue_number": 42}'
+   curl http://127.0.0.1:8000/api/v1/runs/<run_id>          # status, plan, diff, test output
+   curl http://127.0.0.1:8000/api/v1/runs/<run_id>/events   # step-by-step log
+   curl http://127.0.0.1:8000/health
+   ```
+   A run ends at `awaiting_approval` after the tests pass. Approving it (to open the pull request)
+   is added by `TASK-016`.
+
+> **No authentication.** The MVP is single-operator and local-first, so keep the server bound to
+> `127.0.0.1`. Do not expose it to a network.
+
+---
+
 ## Safety Guarantee
 
 > **Human-in-the-Loop Enforcement:** The agent is strictly prohibited from merging Pull Requests, pushing directly to `main`, or bypassing branch protection rules. Every PR requires human review and passing GitHub Actions CI checks.

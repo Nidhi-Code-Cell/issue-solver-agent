@@ -1,14 +1,12 @@
 """Provider-agnostic chat model factory (Anthropic, OpenAI or Gemini, chosen by configuration)."""
 
-import re
-
 from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
 
-from issue_solver.core.config import Settings
+from issue_solver.core.config import Settings, looks_like_placeholder
 from issue_solver.core.exceptions import LLMConfigurationError
 
 # Limits keep a run from stalling or running up cost.
@@ -31,8 +29,6 @@ _KEY_ENV_NAMES = {
     "openai": "OPENAI_API_KEY",
     "gemini": "GEMINI_API_KEY",
 }
-# Dummy values such as "sk-ant-your_key_here" or "your_gemini_key_here" from .env.example.
-_PLACEHOLDER = re.compile(r"your[_-]|_here\b|changeme|placeholder", re.IGNORECASE)
 # Model-name prefixes that clearly belong to one provider (to catch a forgotten LLM_MODEL).
 _MODEL_FAMILIES = (
     ("claude", "anthropic"),
@@ -49,7 +45,7 @@ def _require_api_key(provider: str, key: SecretStr | None) -> SecretStr:
         raise LLMConfigurationError(
             f"LLM_PROVIDER is '{provider}' but {env_name} is not set. Add it to your .env file."
         )
-    if _PLACEHOLDER.search(key.get_secret_value()):
+    if looks_like_placeholder(key.get_secret_value()):
         raise LLMConfigurationError(
             f"{env_name} still contains a placeholder value. "
             "Replace it with your real API key in .env."

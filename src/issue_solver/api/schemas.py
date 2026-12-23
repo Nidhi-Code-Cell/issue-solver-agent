@@ -1,0 +1,196 @@
+"""Request and response models of the REST API (see API_CONTRACTS.md)."""
+
+import shlex
+from datetime import UTC, datetime
+from typing import Annotated, Literal
+
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    PlainSerializer,
+    field_validator,
+)
+
+from issue_solver.core.exceptions import GitHubClientError
+from issue_solver.db.models import RunEvent, SolveRun
+from issue_solver.github.client import parse_repo_url
+
+MAX_ISSUE_NUMBER = 2_147_483_647  # solve_runs.issue_number is a 32-bit integer
+MAX_TEST_COMMAND_CHARS = 256  # solve_runs.test_command is String(256)
+
+
+def _as_utc(value: datetime) -> datetime:
+    """SQLite returns naive datetimes; they are UTC. Always serialize with an explicit zone."""
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+# Serializes as e.g. "2026-12-17T15:30:00Z", whether the value came from SQLite or PostgreSQL.
+UtcDatetime = Annotated[
+    datetime,
+    AfterValidator(_as_utc),
+    PlainSerializer(
+        lambda value: _as_utc(value).isoformat().replace("+00:00", "Z"),
+        return_type=str,
+        when_used="json",
+    ),
+]
+
+
+class CreateRunRequest(BaseModel):
+    """``POST /api/v1/runs`` body. Anything unexpected is rejected with 422."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    repo_url: str
+    # strict: JSON `true` must not be read as the integer 1, nor "42" as 42.
+    issue_number: int = Field(strict=True, gt=0, le=MAX_ISSUE_NUMBER)
+    max_retries: int = Field(default=3, strict=True, ge=1, le=10)
+    test_command: str = Field(default="pytest", min_length=1, max_length=MAX_TEST_COMMAND_CHARS)
+
+    @field_validator("repo_url")
+    @classmethod
+    def _only_github_repositories(cls, value: str) -> str:
+        """Allowlist check from SECURITY.md; stores the canonical ``https://github.com/o/r``."""
+        try:
+            return parse_repo_url(value).clone_url
+        except GitHubClientError as exc:
+            raise ValueError(str(exc)) from exc
+
+    @field_validator("test_command")
+    @classmethod
+    def _must_be_a_parsable_command(cls, value: str) -> str:
+        """The sandbox runs the command as an argument list; reject what it could not parse."""
+        if "\x00" in value:
+            raise ValueError("test_command must not contain NUL characters")
+        try:
+            parts = shlex.split(value)
+        except ValueError as exc:
+            raise ValueError(f"test_command could not be parsed: {exc}") from exc
+        if not parts or not parts[0]:
+            raise ValueError("test_command must not be empty")
+        return value
+
+
+class RunCreatedResponse(BaseModel):
+    run_id: str
+    status: str
+    repo_url: str
+    issue_number: int
+    created_at: UtcDatetime
+
+    @classmethod
+    def from_run(cls, run: SolveRun) -> "RunCreatedResponse":
+        return cls(
+            run_id=run.id,
+            status=run.status,
+            repo_url=run.repo_url,
+            issue_number=run.issue_number,
+            created_at=run.created_at,
+        )
+
+
+class RunSummary(BaseModel):
+    """One row of ``GET /api/v1/runs``."""
+
+    run_id: str
+    repo_url: str
+    issue_number: int
+    status: str
+    retry_count: int
+    pr_url: str | None
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+
+    @classmethod
+    def from_run(cls, run: SolveRun) -> "RunSummary":
+        return cls(
+            run_id=run.id,
+            repo_url=run.repo_url,
+            issue_number=run.issue_number,
+            status=run.status,
+            retry_count=run.retry_count,
+            pr_url=run.pr_url,
+            created_at=run.created_at,
+            updated_at=run.updated_at,
+        )
+
+
+class RunListResponse(BaseModel):
+    items: list[RunSummary]
+    total: int
+
+
+class RunDetail(BaseModel):
+    """``GET /api/v1/runs/{run_id}``: the full record, including plan, diff and test output."""
+
+    run_id: str
+    repo_url: str
+    issue_number: int
+    issue_title: str | None
+    status: str
+    root_cause: str | None
+    implementation_plan: str | None
+    diff_patch: str | None
+    test_passed: bool | None
+    test_output: str | None
+    retry_count: int
+    max_retries: int
+    branch_name: str | None
+    pr_url: str | None
+    error_message: str | None
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+
+    @classmethod
+    def from_run(cls, run: SolveRun) -> "RunDetail":
+        return cls(
+            run_id=run.id,
+            repo_url=run.repo_url,
+            issue_number=run.issue_number,
+            issue_title=run.issue_title,
+            status=run.status,
+            root_cause=run.root_cause,
+            implementation_plan=run.implementation_plan,
+            diff_patch=run.diff_patch,
+            test_passed=run.test_passed,
+            test_output=run.test_output,
+            retry_count=run.retry_count,
+            max_retries=run.max_retries,
+            branch_name=run.branch_name,
+            pr_url=run.pr_url,
+            error_message=run.error_message,
+            created_at=run.created_at,
+            updated_at=run.updated_at,
+        )
+
+
+class RunEventItem(BaseModel):
+    id: int
+    node_name: str
+    event_type: str
+    message: str
+    created_at: UtcDatetime
+
+    @classmethod
+    def from_event(cls, event: RunEvent) -> "RunEventItem":
+        return cls(
+            id=event.id,
+            node_name=event.node_name,
+            event_type=event.event_type,
+            message=event.message,
+            created_at=event.created_at,
+        )
+
+
+class RunEventsResponse(BaseModel):
+    run_id: str
+    events: list[RunEventItem]
+
+
+class HealthResponse(BaseModel):
+    status: Literal["ok", "degraded", "unavailable"]
+    version: str
+    database: Literal["connected", "unavailable"]
+    docker: Literal["available", "unavailable"]

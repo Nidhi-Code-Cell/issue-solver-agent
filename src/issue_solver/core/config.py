@@ -1,11 +1,20 @@
 """Application settings loaded from environment variables and an optional ``.env`` file."""
 
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Dummy values shipped in .env.example, e.g. "sk-ant-your_key_here" or "ghp_your_token_here".
+_PLACEHOLDER = re.compile(r"your[_-]|_here\b|changeme|placeholder", re.IGNORECASE)
+
+
+def looks_like_placeholder(value: str) -> bool:
+    """True for template values that were never replaced with a real secret."""
+    return _PLACEHOLDER.search(value) is not None
 
 
 class Settings(BaseSettings):

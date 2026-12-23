@@ -31,6 +31,8 @@ MAX_COMMAND_CHARS = 256  # matches solve_runs.test_command (String(256))
 MAX_TIMEOUT_SECONDS = 3600
 MAX_CAPTURE_BYTES = 1_000_000  # only the last ~1 MB of output is kept in memory
 KILL_GRACE_SECONDS = 10
+DOCKER_PING_TIMEOUT_SECONDS = 3
+DOCKER_SLOW_PING_TIMEOUT_SECONDS = 10  # one retry when the daemon is reachable but slow
 CONTAINER_LABEL = {"issue-solver.role": "sandbox"}
 
 # The only environment the container receives. Never add host variables or secrets here.
@@ -38,6 +40,34 @@ CONTAINER_ENV = {
     "PYTEST_ADDOPTS": "-p no:cacheprovider",  # the workspace is read-only
     "PYTHONDONTWRITEBYTECODE": "1",
 }
+
+
+def _ping_docker(timeout: int) -> bool:
+    client = docker.from_env(timeout=timeout)
+    try:
+        return bool(client.ping())
+    finally:
+        client.close()
+
+
+def docker_is_available() -> bool:
+    """True if a Docker daemon answers. Never raises.
+
+    A missing daemon fails instantly and is reported at once. A *timeout* means the daemon
+    accepted the connection but answered slowly (seen on Docker Desktop right after the app
+    starts), so it gets one retry with a longer timeout before being called unavailable.
+    """
+    for timeout in (DOCKER_PING_TIMEOUT_SECONDS, DOCKER_SLOW_PING_TIMEOUT_SECONDS):
+        try:
+            return _ping_docker(timeout)
+        except requests.exceptions.Timeout:
+            logger.warning("Docker did not answer within %ss; trying again", timeout)
+        except Exception as exc:
+            # Say why: a bare 'unavailable' gives an operator nothing to act on.
+            logger.warning("Docker is not available: %s: %s", type(exc).__name__, str(exc)[:200])
+            return False
+    logger.warning("Docker is not available: it did not answer in time")
+    return False
 
 
 @dataclass(frozen=True)
