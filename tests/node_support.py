@@ -153,6 +153,40 @@ def make_origin(path: Path, files: dict[str, bytes] | None = None) -> Path:
     return path
 
 
+def make_bare_remote(origin: Path, destination: Path) -> Path:
+    """A bare repository cloned from ``origin``: a remote that accepts pushes, like GitHub."""
+    subprocess.run(
+        ["git", "clone", "-q", "--bare", str(origin), str(destination)],
+        check=True,
+        capture_output=True,
+    )
+    return destination
+
+
+def remote_branches(remote: Path) -> list[str]:
+    """Branch names that exist in a (bare) remote repository."""
+    result = subprocess.run(
+        ["git", "branch", "--format=%(refname:short)"],
+        cwd=remote,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return sorted(line.strip() for line in result.stdout.splitlines() if line.strip())
+
+
+def remote_file(remote: Path, branch: str, path: str) -> str:
+    """Contents of ``path`` on ``branch`` in the remote."""
+    result = subprocess.run(
+        ["git", "show", f"{branch}:{path}"],
+        cwd=remote,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout
+
+
 def local_workspace(root: Path, origin: Path) -> tuple[WorkspaceManager, MagicMock]:
     """A real WorkspaceManager whose network clone is replaced by a clone of ``origin``."""
     manager = WorkspaceManager(root)
@@ -212,10 +246,9 @@ def build_deps(
 
 
 def events_of(repository: RunRepository, node: str | None = None) -> list[tuple[str, str, str]]:
-    run = repository.get_run(RUN_ID)
     return [
         (e.node_name, e.event_type, e.message)
-        for e in run.events
+        for e in repository.list_events(RUN_ID)
         if node is None or e.node_name == node
     ]
 

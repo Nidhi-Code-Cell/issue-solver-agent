@@ -150,6 +150,45 @@ def test_record_approval_for_missing_run_raises(repo: RunRepository) -> None:
         repo.record_approval("missing", False, "bob")
 
 
+def test_list_events_and_approvals_are_ordered_and_scoped_to_the_run(
+    repo: RunRepository,
+) -> None:
+    first = repo.create_run(REPO, 1)
+    second = repo.create_run(REPO, 2)
+    repo.add_event(first.id, "a", "started", "one")
+    repo.add_event(second.id, "x", "started", "other run")
+    repo.add_event(first.id, "a", "completed", "two")
+    repo.record_approval(first.id, True, "alice")
+    repo.record_approval(second.id, False, "bob")
+
+    assert [e.message for e in repo.list_events(first.id)] == ["one", "two"]
+    assert [a.reviewer for a in repo.list_approvals(first.id)] == ["alice"]
+    assert [a.reviewer for a in repo.list_approvals(second.id)] == ["bob"]
+
+
+def test_list_methods_see_rows_added_after_the_relationship_was_first_loaded(
+    repo: RunRepository,
+) -> None:
+    # run.approvals / run.events are cached by SQLAlchemy after the first read. The graph reads
+    # approvals before AND after recording one, so the list methods must query fresh.
+    run = repo.create_run(REPO, 1)
+    assert run.approvals == [] and run.events == []  # loads and caches both relationships
+
+    repo.record_approval(run.id, True, "alice")
+    repo.add_event(run.id, "n", "started", "m")
+
+    assert run.approvals == []  # the cached relationship is stale, as expected
+    assert len(repo.list_approvals(run.id)) == 1
+    assert len(repo.list_events(run.id)) == 1
+
+
+def test_list_methods_raise_for_a_missing_run(repo: RunRepository) -> None:
+    with pytest.raises(RunNotFoundError):
+        repo.list_events("missing")
+    with pytest.raises(RunNotFoundError):
+        repo.list_approvals("missing")
+
+
 def test_failed_commit_rolls_back(
     repo: RunRepository, session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:

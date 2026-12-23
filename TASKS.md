@@ -191,6 +191,7 @@ This document breaks down the **GitHub Issue Solver AI Agent** into small, indep
   - Create `src/issue_solver/agent/nodes/approval.py` calling `interrupt(...)` and routing to `create_pr` or `mark_rejected`.
   - Create `src/issue_solver/agent/graph.py` wiring the complete `StateGraph` with checkpointer.
 - **Expected Files:** `src/issue_solver/agent/nodes/approval.py`, `src/issue_solver/agent/graph.py`
+- **Interface notes:** the resume answer is `{"approved": bool, "reviewer": str, "comment": str | None}` (`approved` must be a real boolean). The `await_human_approval` node itself records the `human_approvals` row (once, even if the node re-runs), sets the run to `awaiting_approval` while paused and back to `running` once a person has decided. Callers use `build_graph(deps, checkpointer)`, `initial_state(...)` and `thread_config(run_id)` (which raises LangGraph's step limit so a run with `max_retries=10` is not cut off).
 - **Dependencies:** `TASK-005`, `TASK-008`, `TASK-013`
 - **Acceptance Criteria:**
   - Graph pauses at `await_human_approval` and resumes cleanly on `Command(resume={"approved": True, ...})`.
@@ -217,7 +218,7 @@ This document breaks down the **GitHub Issue Solver AI Agent** into small, indep
 ### `TASK-016`: Human Approval & Cancellation Endpoints
 - **Objective:** Implement `POST /api/v1/runs/{run_id}/approve` and `POST /api/v1/runs/{run_id}/cancel`.
 - **What to Implement:**
-  - Add approval and cancel handlers in `src/issue_solver/api/routes/runs.py` that validate state (`409 Conflict` if not `awaiting_approval`), record `human_approvals`, and resume the graph via `Command(resume=...)`.
+  - Add approval and cancel handlers in `src/issue_solver/api/routes/runs.py` that validate state (`409 Conflict` if not `awaiting_approval`) and resume the graph via `Command(resume=...)` with the reviewer's answer. The graph's `await_human_approval` node records the `human_approvals` row (see TASK-014), so the handler must not record it a second time.
 - **Expected Files:** `src/issue_solver/api/routes/runs.py`, `src/issue_solver/api/schemas.py`
 - **Dependencies:** `TASK-015`
 - **Acceptance Criteria:**
