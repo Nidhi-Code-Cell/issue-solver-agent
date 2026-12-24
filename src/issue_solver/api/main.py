@@ -27,6 +27,7 @@ from issue_solver.core.exceptions import RunNotFoundError
 from issue_solver.core.logging import configure_logging
 from issue_solver.db.checkpointer import create_checkpointer
 from issue_solver.db.session import SessionLocal, create_db_engine
+from issue_solver.github.workspace import WorkspaceManager
 from issue_solver.sandbox.runner import docker_is_available
 
 logger = logging.getLogger(__name__)
@@ -90,6 +91,8 @@ def create_app(
             session_factory,
             lambda repository: build_node_deps(resolved, repository),
             saver,
+            # Built on demand: creating a WorkspaceManager creates its folder on disk.
+            lambda run_id: WorkspaceManager(resolved.workspace_root).cleanup(run_id),
         )
         try:
             yield

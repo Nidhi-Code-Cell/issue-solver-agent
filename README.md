@@ -82,8 +82,15 @@ An AI-powered **GitHub Issue Solver Agent** built with **Python**, **LangGraph**
    curl http://127.0.0.1:8000/api/v1/runs/<run_id>/events   # step-by-step log
    curl http://127.0.0.1:8000/health
    ```
-   A run ends at `awaiting_approval` after the tests pass. Approving it (to open the pull request)
-   is added by `TASK-016`.
+   A run stops at `awaiting_approval` once the tests pass. Nothing is pushed until you decide:
+   ```bash
+   # approve: pushes a fix/issue-N-... branch and opens a pull request (it is never merged)
+   curl -X POST http://127.0.0.1:8000/api/v1/runs/<run_id>/approve -H "Content-Type: application/json" \
+        -d '{"approved": true, "reviewer": "your-name", "comment": "Looks good"}'
+   # reject: ends the run without pushing anything ("approved": false)
+   # cancel a run that is still queued or working:
+   curl -X POST http://127.0.0.1:8000/api/v1/runs/<run_id>/cancel
+   ```
 
 > **No authentication.** The MVP is single-operator and local-first, so keep the server bound to
 > `127.0.0.1`. Do not expose it to a network.

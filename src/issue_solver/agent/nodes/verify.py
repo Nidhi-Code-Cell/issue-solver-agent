@@ -19,6 +19,7 @@ from issue_solver.agent.nodes.common import (
     NodeDeps,
     StateUpdate,
     invoke_structured,
+    is_cancelled,
     run_node,
     short_message,
 )
@@ -175,4 +176,17 @@ def mark_failed(state: AgentState, deps: NodeDeps) -> StateUpdate:
     deps.repository.update_run(run_id, status=RunStatus.FAILED, error_message=message)
     if not earlier_failure:  # otherwise run_node already logged the original failure
         deps.repository.add_event(run_id, "mark_failed", "failed", message)
+    if is_cancelled(deps, run_id):
+        _discard_workspace(deps, run_id)
     return {"error_message": message}
+
+
+def _discard_workspace(deps: NodeDeps, run_id: str) -> None:
+    """Delete a cancelled run's clone. The cancel request already tried, but a step that was
+    still running may have created the folder afterwards, so the run's own end cleans up too.
+    Best effort: a locked file must not turn a clean stop into an error.
+    """
+    try:
+        deps.workspace.cleanup(run_id)
+    except Exception:
+        logger.warning("Could not delete the workspace of cancelled run %s", run_id, exc_info=True)

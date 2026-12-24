@@ -205,7 +205,7 @@ def test_the_executor_survives_the_database_failing_while_it_records_a_failure(
     def broken_sessions() -> Any:
         raise RuntimeError("database is down")
 
-    executor = GraphRunExecutor(broken_sessions, MagicMock(), MagicMock())
+    executor = GraphRunExecutor(broken_sessions, MagicMock(), MagicMock(), MagicMock())
 
     with caplog.at_level(logging.ERROR):
         executor.execute("some-run-id")  # must not raise: it runs in a background thread

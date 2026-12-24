@@ -38,6 +38,7 @@ _TRANSIENT_ERROR = re.compile(
     re.IGNORECASE,
 )
 _MAX_MESSAGE_CHARS = 400
+CANCELLED_MESSAGE = "Run was cancelled"
 
 
 @dataclass(frozen=True)
@@ -60,6 +61,12 @@ def short_message(value: object, limit: int = _MAX_MESSAGE_CHARS) -> str:
     return SecretRedactor().redact(text)[:limit] or type(value).__name__
 
 
+def is_cancelled(deps: NodeDeps, run_id: str) -> bool:
+    """True if the run was cancelled. Reads the database fresh: the cancel comes from
+    another thread (the API), so this thread's cached copy of the run may be stale."""
+    return deps.repository.get_run(run_id, refresh=True).status == RunStatus.CANCELLED.value
+
+
 def run_node(
     deps: NodeDeps,
     state: AgentState,
@@ -71,22 +78,53 @@ def run_node(
     ``work`` returns ``(state_update, summary)``. Expected failures (any ``IssueSolverError``)
     are recorded, mark the run ``failed`` and come back as ``{"error_message": ...}`` so the
     graph can route to its failure end. Anything else is a bug: it is recorded and re-raised.
+
+    A cancelled run does no further work: the step is skipped and the graph is routed to its
+    end. This is cooperative (a step already running finishes), but it is checked before every
+    step, so a cancelled run never reaches ``create_pr``'s push.
     """
     run_id = state["run_id"]
+    if is_cancelled(deps, run_id):
+        deps.repository.add_event(
+            run_id, node_name, "cancelled", f"{node_name} skipped: the run was cancelled"
+        )
+        return {"error_message": CANCELLED_MESSAGE}
     deps.repository.add_event(run_id, node_name, "started", f"{node_name} started")
     try:
         update, summary = work()
+    except GraphBubbleUp:
+        raise  # a pause (interrupt) is control flow, not a failure
     except IssueSolverError as exc:
+        if _stopped_by_cancel(deps, run_id, node_name):
+            return {"error_message": CANCELLED_MESSAGE}
         message = f"{node_name} failed: {short_message(exc)}"
         _record_failure(deps, run_id, node_name, message)
         return {"error_message": message}
-    except GraphBubbleUp:
-        raise  # a pause (interrupt) is control flow, not a failure
     except Exception as exc:
+        if _stopped_by_cancel(deps, run_id, node_name):
+            return {"error_message": CANCELLED_MESSAGE}
         _record_failure(deps, run_id, node_name, f"{node_name} crashed: {type(exc).__name__}")
         raise
     deps.repository.add_event(run_id, node_name, "completed", summary)
     return update
+
+
+def _stopped_by_cancel(deps: NodeDeps, run_id: str, node_name: str) -> bool:
+    """True if a step's error happened in a cancelled run, and record that it stopped.
+
+    Cancelling deletes the run's workspace while a step may still be using it, so errors
+    right after a cancel are a consequence of it, not a failure worth reporting.
+    """
+    try:
+        if not is_cancelled(deps, run_id):
+            return False
+        deps.repository.add_event(
+            run_id, node_name, "cancelled", f"{node_name} stopped: the run was cancelled"
+        )
+        return True
+    except Exception:
+        logger.exception("Could not check whether run %s was cancelled", run_id)
+        return False
 
 
 def _record_failure(deps: NodeDeps, run_id: str, node_name: str, message: str) -> None:

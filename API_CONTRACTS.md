@@ -129,22 +129,39 @@ Resume a paused run (`status == "awaiting_approval"`) with a human decision.
     "comment": "Looks clean, please open the PR."
   }
   ```
+  - `approved` must be a JSON boolean (`"yes"` or `1` is rejected). `reviewer` is required (1 to 128
+    characters). `comment` is optional (up to 2000 characters). Unknown fields are rejected.
 - **Response `200 OK`:**
   ```json
   {
     "run_id": "550e8400-e29b-41d4-a716-446655440000",
     "status": "completed",
     "branch_name": "fix/issue-42-550e8400",
-    "pr_url": "https://github.com/owner/repo/pull/99"
+    "pr_url": "https://github.com/owner/repo/pull/99",
+    "error_message": null
   }
   ```
-- **Error Responses:** `404 Not Found`, `409 Conflict` (if run is not in `awaiting_approval` state).
+  - The request waits until the decision has been applied, so `status` is the outcome: `completed`
+    (pull request opened), `rejected` (`approved: false`; nothing pushed, no pull request) or `failed`.
+  - `error_message` is an addition to the fields above. It is `null` unless `status` is `failed`, in which
+    case it explains why (for example the pull request could not be opened). If the branch had already
+    been pushed, `branch_name` is set so it can be turned into a pull request by hand.
+  - Cancelled by the time the decision is applied: `status` is `cancelled` and nothing is pushed.
+- **Error Responses:** `404 Not Found`, `409 Conflict` (the run is not in `awaiting_approval` state, another
+  request is already deciding it, or the workflow has not reached the approval step yet; retry shortly),
+  `422 Unprocessable Entity` (invalid body; the run keeps waiting).
 
 ---
 
 ### `POST /api/v1/runs/{run_id}/cancel`
 Cancel a `queued` or `running` run and clean up its workspace.
 - **Response `200 OK`:** `{"run_id": "...", "status": "cancelled"}`
+- **Error Responses:** `404 Not Found`, `409 Conflict` (the run is already `completed`, `rejected`, `failed` or
+  `cancelled`, or is `awaiting_approval`: reject it with `approve` and `approved: false` instead).
+- **Behavior:** cancellation is cooperative. A step that is already running (an LLM call, a test run)
+  finishes, then the run stops before the next step and never reaches the pull request. `cancelled` is final:
+  nothing can change the status afterwards. The cloned repository is deleted at once, and again when the
+  run stops, in case a running step created it in the meantime.
 
 ---
 

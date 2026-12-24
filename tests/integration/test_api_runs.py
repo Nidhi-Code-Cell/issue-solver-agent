@@ -8,42 +8,29 @@ to its next stopping point (here: waiting for human approval).
 
 import logging
 import time
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock
 
 import pytest
-from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
+from api_support import (
+    GOOD_PATCH,
+    ISO_Z,
+    REPO,
+    UUID_PATTERN,
+    make_settings,
+)
 from issue_solver import __version__
-from issue_solver.api.executor import GraphRunExecutor, build_node_deps
-from issue_solver.api.main import create_app
-from issue_solver.core.config import Settings
 from issue_solver.core.exceptions import GitHubClientError
-from issue_solver.db.checkpointer import create_checkpointer
-from issue_solver.db.models import Base
 from issue_solver.db.repository import RunRepository
-from issue_solver.db.session import SessionLocal, create_db_engine
+from issue_solver.db.session import SessionLocal
 from node_support import (
-    FIX_EDIT,
     PLAN,
-    build_deps,
-    content_based_sandbox,
     fake_github,
-    local_workspace,
-    make_bare_remote,
-    make_origin,
     scripted_llm,
 )
-
-REPO = "https://github.com/octocat/hello-world"
-FIXED_LINE = "    end = start + page_size\n"
-GOOD_PATCH = {"edits": [FIX_EDIT]}
-UUID_PATTERN = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
-ISO_Z = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$"
 
 DETAIL_KEYS = [
     "run_id", "repo_url", "issue_number", "issue_title", "status", "root_cause",
@@ -54,99 +41,6 @@ SUMMARY_KEYS = [
     "run_id", "repo_url", "issue_number", "status", "retry_count", "pr_url",
     "created_at", "updated_at",
 ]  # fmt: skip
-
-
-class Api:
-    """A running app plus the fakes behind it, so tests can inspect what the agent touched."""
-
-    def __init__(self, client: TestClient, engine: Engine, github: MagicMock, llm: Any) -> None:
-        self.client = client
-        self.engine = engine
-        self.github = github
-        self.llm = llm
-
-    def submit(self, **overrides: Any) -> dict[str, Any]:
-        response = self.client.post("/api/v1/runs", json=self.body(**overrides))
-        assert response.status_code == 202, response.text
-        return dict(response.json())
-
-    @staticmethod
-    def body(**overrides: Any) -> dict[str, Any]:
-        body: dict[str, Any] = {"repo_url": REPO, "issue_number": 42}
-        body.update(overrides)
-        return body
-
-    def run_count(self) -> int:
-        with SessionLocal(bind=self.engine) as session:
-            return RunRepository(session).list_runs(limit=1)[1]
-
-
-@pytest.fixture
-def engine(tmp_path: Path) -> Iterator[Engine]:
-    engine = create_db_engine(f"sqlite:///{tmp_path / 'api.db'}")
-    Base.metadata.create_all(engine)
-    yield engine
-    engine.dispose()
-
-
-def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
-    return Settings(  # type: ignore[call-arg]
-        _env_file=None,
-        database_url=f"sqlite:///{tmp_path / 'api.db'}",
-        checkpoint_db_path=tmp_path / "checkpoints.db",
-        workspace_root=tmp_path / "ws",
-        **overrides,
-    )
-
-
-@pytest.fixture
-def make_api(tmp_path: Path, engine: Engine) -> Iterator[Any]:
-    """Factory for a running API. ``llm_script`` and friends shape the fake agent."""
-    clients: list[TestClient] = []
-
-    def build(
-        *,
-        llm: Any = None,
-        sandbox: Any = None,
-        github: Any = None,
-        docker_up: bool = True,
-        real_deps: bool = False,
-        settings: Settings | None = None,
-    ) -> Api:
-        settings = settings or make_settings(tmp_path)
-        remote = make_bare_remote(make_origin(tmp_path / "origin"), tmp_path / "remote.git")
-        fake_llm = llm if llm is not None else scripted_llm(dict(PLAN), GOOD_PATCH)
-        fake_gh = github if github is not None else fake_github()
-        fake_sandbox_ = sandbox or content_based_sandbox(tmp_path / "ws", FIXED_LINE)
-        checkpointer = create_checkpointer(settings)
-
-        def session_factory() -> Session:
-            return SessionLocal(bind=engine)
-
-        def fake_deps(repository: RunRepository) -> Any:
-            workspace, _ = local_workspace(tmp_path / "ws", remote)
-            return build_deps(
-                repository, workspace, llm=fake_llm, github=fake_gh, sandbox=fake_sandbox_
-            )
-
-        deps_factory = (lambda repo: build_node_deps(settings, repo)) if real_deps else fake_deps
-        executor = GraphRunExecutor(session_factory, deps_factory, checkpointer)
-        app = create_app(
-            settings,
-            engine=engine,
-            executor=executor,
-            checkpointer=checkpointer,
-            docker_check=lambda: docker_up,
-            configure_logs=False,
-        )
-        client = TestClient(app)
-        client.__enter__()
-        clients.append(client)
-        return Api(client, engine, fake_gh, fake_llm)
-
-    yield build
-    for client in clients:
-        client.__exit__(None, None, None)
 
 
 # --- GET /health ----------------------------------------------------------------------------
@@ -178,9 +72,11 @@ def test_health_is_degraded_but_up_when_only_docker_is_missing(make_api: Any) ->
     assert response.json()["database"] == "connected"
 
 
-def test_health_is_503_when_the_database_cannot_be_reached(make_api: Any, engine: Engine) -> None:
+def test_health_is_503_when_the_database_cannot_be_reached(
+    make_api: Any, api_engine: Engine
+) -> None:
     api = make_api()
-    engine.dispose()
+    api_engine.dispose()
     api.client.app.state.session_factory = _broken_session  # type: ignore[attr-defined]
 
     response = api.client.get("/health")
@@ -664,6 +560,8 @@ def test_the_openapi_document_lists_the_contract_endpoints(make_api: Any) -> Non
         ("GET", "/api/v1/runs"),
         ("GET", "/api/v1/runs/{run_id}"),
         ("GET", "/api/v1/runs/{run_id}/events"),
+        ("POST", "/api/v1/runs/{run_id}/approve"),
+        ("POST", "/api/v1/runs/{run_id}/cancel"),
     }
     assert schema["info"]["version"] == __version__
     assert schema["paths"]["/api/v1/runs"]["post"]["responses"].keys() >= {"202", "422"}
@@ -676,14 +574,3 @@ def test_swagger_ui_is_served_for_manual_use(make_api: Any) -> None:
 
     assert response.status_code == 200
     assert "swagger" in response.text.lower()
-
-
-def test_approval_and_cancel_endpoints_do_not_exist_yet(make_api: Any) -> None:
-    api = make_api()
-    created = api.submit()
-
-    approve = api.client.post(f"/api/v1/runs/{created['run_id']}/approve", json={"approved": True})
-    cancel = api.client.post(f"/api/v1/runs/{created['run_id']}/cancel")
-
-    assert approve.status_code in (404, 405)  # TASK-016 adds these
-    assert cancel.status_code in (404, 405)

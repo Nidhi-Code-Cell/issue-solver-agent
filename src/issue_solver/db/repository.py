@@ -1,10 +1,10 @@
 """Persistence operations for solve runs, audit events and human approvals."""
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, cast
 
-from sqlalchemy import func, select
+from sqlalchemy import CursorResult, func, select, update
 from sqlalchemy.orm import Session
 
 from issue_solver.core.exceptions import RunNotFoundError
@@ -68,8 +68,11 @@ class RunRepository:
             self._session.add(run)
         return run
 
-    def get_run(self, run_id: str) -> SolveRun:
-        run = self._session.get(SolveRun, run_id)
+    def get_run(self, run_id: str, *, refresh: bool = False) -> SolveRun:
+        """Fetch a run. ``refresh=True`` re-reads the row, so changes committed by another
+        session (the graph runs on its own) are not hidden by this session's cache.
+        """
+        run = self._session.get(SolveRun, run_id, populate_existing=refresh)
         if run is None:
             raise RunNotFoundError(f"Run not found: {run_id}")
         return run
@@ -97,11 +100,44 @@ class RunRepository:
             if isinstance(fields[name], str):
                 fields[name] = self._redactor.redact(fields[name])
 
-        run = self.get_run(run_id)
+        run = self.get_run(run_id, refresh=True)
         with self._transaction():
+            if "status" in fields:
+                # Decided inside the UPDATE itself, not by a Python check beforehand: a
+                # cancel that lands between a read and this write must not be overwritten.
+                self._session.execute(
+                    update(SolveRun)
+                    .where(SolveRun.id == run_id, SolveRun.status != RunStatus.CANCELLED.value)
+                    .values(status=fields.pop("status"))
+                )
             for name, value in fields.items():
                 setattr(run, name, value)
-        return run
+        return self.get_run(run_id, refresh=True)
+
+    def transition_status(
+        self,
+        run_id: str,
+        expected: Sequence[RunStatus | str],
+        new: RunStatus | str,
+    ) -> bool:
+        """Atomically move a run from one of the ``expected`` statuses to ``new``.
+
+        Returns ``False`` (and changes nothing) if the run is in any other status. It is a
+        single ``UPDATE ... WHERE status IN (...)``, so when two callers race, exactly one
+        wins; use it to claim a run, e.g. for approval or cancellation.
+        """
+        self.get_run(run_id)  # raises RunNotFoundError for an unknown run
+        allowed = [RunStatus(status).value for status in expected]
+        statement = (
+            update(SolveRun)
+            .where(SolveRun.id == run_id, SolveRun.status.in_(allowed))
+            .values(status=RunStatus(new).value)
+        )
+        with self._transaction():
+            result = cast("CursorResult[Any]", self._session.execute(statement))
+        changed = result.rowcount == 1
+        self.get_run(run_id, refresh=True)  # keep this session's copy current
+        return changed
 
     def list_events(self, run_id: str) -> list[RunEvent]:
         """Events of a run, oldest first. Always queried fresh, never from a cached relationship."""

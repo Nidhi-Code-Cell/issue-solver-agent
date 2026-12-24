@@ -1,3 +1,4 @@
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -187,6 +188,151 @@ def test_list_methods_raise_for_a_missing_run(repo: RunRepository) -> None:
         repo.list_events("missing")
     with pytest.raises(RunNotFoundError):
         repo.list_approvals("missing")
+
+
+# --- fresh reads, atomic claims and the protection of "cancelled" --------------------------
+
+
+def _other_repo(engine: Engine) -> RunRepository:
+    """A repository on its own session, like the background graph thread has."""
+    return RunRepository(SessionLocal(bind=engine))
+
+
+def test_get_run_refresh_sees_changes_committed_by_another_session(
+    repo: RunRepository, engine: Engine
+) -> None:
+    run = repo.create_run(REPO, 1)
+    assert repo.get_run(run.id).status == "queued"  # cached in this session
+
+    _other_repo(engine).update_run(run.id, status=RunStatus.RUNNING)
+
+    assert repo.get_run(run.id).status == "queued"  # stale, as SQLAlchemy caches it
+    assert repo.get_run(run.id, refresh=True).status == "running"
+    assert repo.get_run(run.id).status == "running"  # the refresh updated the cached copy
+
+
+def test_transition_status_moves_a_run_that_is_in_an_expected_status(repo: RunRepository) -> None:
+    run = repo.create_run(REPO, 1)
+
+    assert repo.transition_status(run.id, [RunStatus.QUEUED], RunStatus.RUNNING) is True
+
+    assert repo.get_run(run.id).status == "running"
+
+
+def test_transition_status_accepts_several_expected_statuses_and_plain_strings(
+    repo: RunRepository,
+) -> None:
+    run = repo.create_run(REPO, 1)
+    repo.update_run(run.id, status=RunStatus.RUNNING)
+
+    assert repo.transition_status(run.id, ["queued", "running"], "cancelled") is True
+
+    assert repo.get_run(run.id).status == "cancelled"
+
+
+def test_transition_status_changes_nothing_when_the_status_does_not_match(
+    repo: RunRepository,
+) -> None:
+    run = repo.create_run(REPO, 1)
+
+    assert repo.transition_status(run.id, [RunStatus.AWAITING_APPROVAL], RunStatus.RUNNING) is False
+
+    assert repo.get_run(run.id).status == "queued"
+
+
+def test_transition_status_rejects_unknown_runs_and_unknown_statuses(repo: RunRepository) -> None:
+    run = repo.create_run(REPO, 1)
+
+    with pytest.raises(RunNotFoundError):
+        repo.transition_status("missing", [RunStatus.QUEUED], RunStatus.RUNNING)
+    with pytest.raises(ValueError):
+        repo.transition_status(run.id, ["queued"], "bogus")
+    with pytest.raises(ValueError):
+        repo.transition_status(run.id, ["bogus"], "running")
+    assert repo.get_run(run.id).status == "queued"
+
+
+def test_transition_status_sees_a_change_made_by_another_session(
+    repo: RunRepository, engine: Engine
+) -> None:
+    run = repo.create_run(REPO, 1)
+    repo.get_run(run.id)  # cache the row as "queued" in this session
+    _other_repo(engine).update_run(run.id, status=RunStatus.RUNNING)
+
+    # The decision is made by the database, not by this session's stale copy.
+    assert repo.transition_status(run.id, [RunStatus.QUEUED], RunStatus.CANCELLED) is False
+    assert repo.transition_status(run.id, [RunStatus.RUNNING], RunStatus.CANCELLED) is True
+
+
+def test_two_callers_racing_for_the_same_claim_produce_exactly_one_winner(
+    repo: RunRepository, engine: Engine
+) -> None:
+    run = repo.create_run(REPO, 1)
+    repo.update_run(run.id, status=RunStatus.AWAITING_APPROVAL)
+    barrier = threading.Barrier(8)
+    results: list[bool] = []
+
+    def claim() -> None:
+        other = _other_repo(engine)
+        barrier.wait()
+        results.append(
+            other.transition_status(run.id, [RunStatus.AWAITING_APPROVAL], RunStatus.RUNNING)
+        )
+
+    threads = [threading.Thread(target=claim) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert sorted(results) == [False] * 7 + [True]
+    assert repo.get_run(run.id, refresh=True).status == "running"
+
+
+def test_a_cancelled_run_cannot_be_moved_to_any_other_status_by_update_run(
+    repo: RunRepository,
+) -> None:
+    run = repo.create_run(REPO, 1)
+    repo.transition_status(run.id, [RunStatus.QUEUED], RunStatus.CANCELLED)
+
+    for late_status in (RunStatus.RUNNING, RunStatus.FAILED, RunStatus.AWAITING_APPROVAL,
+                        RunStatus.COMPLETED, RunStatus.REJECTED):  # fmt: skip
+        assert repo.update_run(run.id, status=late_status).status == "cancelled"
+
+    assert repo.get_run(run.id, refresh=True).status == "cancelled"
+
+
+def test_a_cancel_that_lands_between_a_read_and_a_write_is_not_overwritten(
+    repo: RunRepository, engine: Engine
+) -> None:
+    run = repo.create_run(REPO, 1)
+    repo.update_run(run.id, status=RunStatus.RUNNING)
+    stale = repo.get_run(run.id)  # this session believes the run is still "running"
+
+    _other_repo(engine).transition_status(run.id, [RunStatus.RUNNING], RunStatus.CANCELLED)
+    assert stale.status == "running"
+
+    assert repo.update_run(run.id, status=RunStatus.FAILED).status == "cancelled"
+
+
+def test_other_fields_of_a_cancelled_run_can_still_be_updated(repo: RunRepository) -> None:
+    run = repo.create_run(REPO, 1)
+    repo.transition_status(run.id, [RunStatus.QUEUED], RunStatus.CANCELLED)
+
+    updated = repo.update_run(run.id, status=RunStatus.FAILED, error_message="Run was cancelled")
+
+    assert updated.status == "cancelled"
+    assert updated.error_message == "Run was cancelled"
+
+
+@pytest.mark.parametrize("terminal", [RunStatus.COMPLETED, RunStatus.REJECTED, RunStatus.FAILED])
+def test_only_cancelled_is_protected_other_statuses_stay_updatable(
+    repo: RunRepository, terminal: RunStatus
+) -> None:
+    run = repo.create_run(REPO, 1)
+    repo.update_run(run.id, status=terminal)
+
+    assert repo.update_run(run.id, status=RunStatus.RUNNING).status == "running"
 
 
 def test_failed_commit_rolls_back(
