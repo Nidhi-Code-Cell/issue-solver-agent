@@ -3,6 +3,7 @@
 from functools import partial
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from langgraph.graph import END, START, StateGraph
@@ -394,6 +395,50 @@ def test_mark_failed_redacts_secrets_from_the_message(
 
     assert "ghp_abcdEFGH1234567890" not in update["error_message"]
     assert "ghp_abcdEFGH1234567890" not in (repository.get_run(RUN_ID).error_message or "")
+
+
+# --- mark_failed cleans up after a cancelled run ---------------------------------------------
+
+
+def _cancel(repository: RunRepository) -> None:
+    repository.transition_status(RUN_ID, ["queued"], "cancelled")
+
+
+def test_mark_failed_deletes_the_workspace_of_a_cancelled_run(
+    tmp_path: Path, repository: RunRepository
+) -> None:
+    deps = _verify_deps(tmp_path, repository, fake_sandbox())
+    workspace = deps.workspace.clone_repo("https://github.com/octocat/hello-world", RUN_ID)
+    _cancel(repository)
+
+    mark_failed(make_state(error_message="Run was cancelled"), deps)
+
+    assert not workspace.exists()
+    assert repository.get_run(RUN_ID, refresh=True).status == "cancelled"
+
+
+def test_mark_failed_keeps_the_workspace_of_an_ordinary_failure(
+    tmp_path: Path, repository: RunRepository
+) -> None:
+    deps = _verify_deps(tmp_path, repository, fake_sandbox())
+    workspace = deps.workspace.clone_repo("https://github.com/octocat/hello-world", RUN_ID)
+
+    mark_failed(make_state(error_message="run_tests_in_sandbox failed: Docker is down"), deps)
+
+    assert workspace.exists()  # kept for inspection; only a cancel discards it
+    assert repository.get_run(RUN_ID, refresh=True).status == "failed"
+
+
+def test_a_workspace_that_cannot_be_deleted_does_not_break_mark_failed(
+    tmp_path: Path, repository: RunRepository
+) -> None:
+    deps = _verify_deps(tmp_path, repository, fake_sandbox())
+    _cancel(repository)
+
+    with patch.object(deps.workspace, "cleanup", side_effect=PermissionError("locked")):
+        update = mark_failed(make_state(error_message="Run was cancelled"), deps)
+
+    assert update == {"error_message": "Run was cancelled"}
 
 
 # --- the full loop in a real LangGraph graph ------------------------------------------------

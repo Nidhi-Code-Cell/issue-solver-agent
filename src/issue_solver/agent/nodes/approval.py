@@ -21,7 +21,14 @@ from typing import Any, Literal
 from langgraph.types import interrupt
 from pydantic import BaseModel, ConfigDict, StrictBool, ValidationError, field_validator
 
-from issue_solver.agent.nodes.common import NodeDeps, StateUpdate, run_node, short_message
+from issue_solver.agent.nodes.common import (
+    CANCELLED_MESSAGE,
+    NodeDeps,
+    StateUpdate,
+    is_cancelled,
+    run_node,
+    short_message,
+)
 from issue_solver.agent.state import AgentState
 from issue_solver.core.exceptions import (
     GitHubClientError,
@@ -93,9 +100,17 @@ def _review_payload(state: AgentState) -> dict[str, Any]:
 
 
 def _enter_waiting(deps: NodeDeps, run_id: str) -> None:
-    """Mark the run as waiting for a person. Idempotent: the node re-runs on every resume."""
-    run = deps.repository.get_run(run_id)
-    if run.status != RunStatus.AWAITING_APPROVAL.value:
+    """Mark the run as waiting for a person. Idempotent: the node re-runs on every resume.
+
+    "Already paused" is read from the event log, not from the run's status: the API claims a
+    run (status -> ``running``) *before* it resumes the graph, and that must not make this
+    node think it is entering the wait for the first time.
+    """
+    already_paused = any(
+        e.node_name == AWAIT_NODE and e.event_type == "interrupted"
+        for e in deps.repository.list_events(run_id)
+    )
+    if not already_paused:
         deps.repository.update_run(run_id, status=RunStatus.AWAITING_APPROVAL)
         deps.repository.add_event(
             run_id, AWAIT_NODE, "interrupted", "Tests passed; waiting for human approval"
@@ -137,14 +152,26 @@ def _record_decision(deps: NodeDeps, run_id: str, decision: ApprovalDecision) ->
 def await_human_approval(state: AgentState, deps: NodeDeps) -> StateUpdate:
     """Node 7: pause for a human decision. Resume with ``Command(resume={"approved": ...})``."""
     run_id = state["run_id"]
+    if is_cancelled(deps, run_id):  # cancelled just before the pause: do not wait
+        deps.repository.add_event(
+            run_id, AWAIT_NODE, "cancelled", "Not waiting for approval: the run was cancelled"
+        )
+        return {"error_message": CANCELLED_MESSAGE}
     _enter_waiting(deps, run_id)
     decision = _ask_for_decision(_review_payload(state))
     _record_decision(deps, run_id, decision)
     return {"human_approved": decision.approved, "human_comment": decision.comment}
 
 
-def route_after_approval(state: AgentState) -> Literal["create_pr", "mark_rejected"]:
-    """Only an explicit ``True`` opens a PR. ``None``, ``False`` or anything else rejects."""
+def route_after_approval(
+    state: AgentState,
+) -> Literal["create_pr", "mark_rejected", "mark_failed"]:
+    """Only an explicit ``True`` opens a PR. ``None``, ``False`` or anything else rejects.
+
+    A run that failed or was cancelled before the decision goes to ``mark_failed`` instead.
+    """
+    if state["error_message"]:
+        return "mark_failed"
     return "create_pr" if state["human_approved"] is True else "mark_rejected"
 
 

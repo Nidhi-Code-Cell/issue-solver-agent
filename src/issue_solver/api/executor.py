@@ -7,9 +7,10 @@ run marked ``failed`` and a readable ``error_message``, so ``GET /api/v1/runs/{i
 
 import logging
 from collections.abc import Callable
-from typing import Protocol
+from typing import Any, Literal, Protocol
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.types import Command
 from sqlalchemy.orm import Session
 
 from issue_solver.agent.graph import build_graph, initial_state, thread_config
@@ -28,12 +29,24 @@ logger = logging.getLogger(__name__)
 EXECUTOR_NODE = "executor"
 SessionFactory = Callable[[], Session]
 DepsFactory = Callable[[RunRepository], NodeDeps]
+WorkspaceCleaner = Callable[[str], None]
+
+# What happened when a human's answer was handed to a paused run:
+#   finished     the run moved on (completed, rejected or failed; the database has the result)
+#   not_paused   the graph is not waiting at the approval gate (yet); nothing was changed
+#   paused_again the graph did not accept the answer and is waiting again
+ResumeOutcome = Literal["finished", "not_paused", "paused_again"]
+_APPROVAL_NODE = "await_human_approval"
 
 
 class RunExecutor(Protocol):
     """Anything that can run a stored run to its next stopping point."""
 
     def execute(self, run_id: str) -> None: ...
+
+    def resume(self, run_id: str, answer: dict[str, Any]) -> ResumeOutcome: ...
+
+    def discard_workspace(self, run_id: str) -> None: ...
 
 
 def build_node_deps(settings: Settings, repository: RunRepository) -> NodeDeps:
@@ -66,10 +79,12 @@ class GraphRunExecutor:
         session_factory: SessionFactory,
         deps_factory: DepsFactory,
         checkpointer: BaseCheckpointSaver[str],
+        workspace_cleaner: WorkspaceCleaner,
     ) -> None:
         self._session_factory = session_factory
         self._deps_factory = deps_factory
         self._checkpointer = checkpointer
+        self._workspace_cleaner = workspace_cleaner
 
     def execute(self, run_id: str) -> None:
         """Run the graph. Never raises: failures are recorded on the run instead."""
@@ -96,13 +111,42 @@ class GraphRunExecutor:
             # Only the type name: an exception's text can contain request details or secrets.
             self._record_failure(run_id, f"Unexpected error: {type(exc).__name__}")
 
+    def resume(self, run_id: str, answer: dict[str, Any]) -> ResumeOutcome:
+        """Hand a human's answer to the run paused at the approval gate.
+
+        Runs on the caller's thread (the approve request waits for the pull request). Like
+        ``execute`` it never raises: a failure marks the run failed and returns
+        ``"finished"``. If the graph is not actually waiting at the gate, nothing is sent.
+        """
+        try:
+            with self._session_factory() as session:
+                repository = RunRepository(session)
+                graph = build_graph(self._deps_factory(repository), self._checkpointer)
+                config = thread_config(run_id)
+                if tuple(graph.get_state(config).next) != (_APPROVAL_NODE,):
+                    return "not_paused"
+                graph.invoke(Command(resume=answer), config)
+                waiting = tuple(graph.get_state(config).next) == (_APPROVAL_NODE,)
+                return "paused_again" if waiting else "finished"
+        except IssueSolverError as exc:
+            self._record_failure(run_id, short_message(exc))
+        except Exception as exc:
+            logger.exception("Resuming run %s crashed", run_id)
+            self._record_failure(run_id, f"Unexpected error: {type(exc).__name__}")
+        return "finished"
+
+    def discard_workspace(self, run_id: str) -> None:
+        """Delete the run's cloned repository. Raises if the files cannot be removed."""
+        self._workspace_cleaner(run_id)
+
     def _record_failure(self, run_id: str, message: str) -> None:
         """Mark the run failed unless a node already did. Must never raise itself."""
         try:
             with self._session_factory() as session:
                 repository = RunRepository(session)
-                if repository.get_run(run_id).status == RunStatus.FAILED.value:
-                    return  # a node recorded the precise reason; keep it
+                status = repository.get_run(run_id, refresh=True).status
+                if status in {RunStatus.FAILED.value, RunStatus.CANCELLED.value}:
+                    return  # a node recorded the precise reason, or the user cancelled
                 repository.add_event(run_id, EXECUTOR_NODE, "failed", message)
                 repository.update_run(run_id, status=RunStatus.FAILED, error_message=message)
         except Exception:

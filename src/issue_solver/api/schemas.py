@@ -10,6 +10,7 @@ from pydantic import (
     ConfigDict,
     Field,
     PlainSerializer,
+    StrictBool,
     field_validator,
 )
 
@@ -19,6 +20,8 @@ from issue_solver.github.client import parse_repo_url
 
 MAX_ISSUE_NUMBER = 2_147_483_647  # solve_runs.issue_number is a 32-bit integer
 MAX_TEST_COMMAND_CHARS = 256  # solve_runs.test_command is String(256)
+MAX_REVIEWER_CHARS = 128  # human_approvals.reviewer is String(128)
+MAX_COMMENT_CHARS = 2_000
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -71,6 +74,49 @@ class CreateRunRequest(BaseModel):
         if not parts or not parts[0]:
             raise ValueError("test_command must not be empty")
         return value
+
+
+class ApproveRequest(BaseModel):
+    """``POST /api/v1/runs/{run_id}/approve`` body: a human's decision about the patch.
+
+    ``approved`` must be a real JSON boolean; ``"yes"`` or ``1`` is rejected with 422, so a
+    sloppy client can never approve by accident. The same rules apply again inside the graph.
+    """
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    approved: StrictBool
+    reviewer: str = Field(min_length=1, max_length=MAX_REVIEWER_CHARS)
+    comment: str | None = Field(default=None, max_length=MAX_COMMENT_CHARS)
+
+
+class ApprovalResponse(BaseModel):
+    """Outcome of a decision. ``status`` is ``completed`` (PR opened), ``rejected`` or ``failed``.
+
+    ``error_message`` is an addition to the documented fields: it explains a ``failed`` outcome
+    (for example the pull request could not be opened) and is ``null`` otherwise.
+    """
+
+    run_id: str
+    status: str
+    branch_name: str | None
+    pr_url: str | None
+    error_message: str | None
+
+    @classmethod
+    def from_run(cls, run: SolveRun) -> "ApprovalResponse":
+        return cls(
+            run_id=run.id,
+            status=run.status,
+            branch_name=run.branch_name,
+            pr_url=run.pr_url,
+            error_message=run.error_message,
+        )
+
+
+class CancelResponse(BaseModel):
+    run_id: str
+    status: str
 
 
 class RunCreatedResponse(BaseModel):

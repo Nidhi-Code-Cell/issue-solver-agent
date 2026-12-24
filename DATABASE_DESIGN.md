@@ -50,7 +50,7 @@ Append-only audit log of graph node transitions and key actions.
 | `id` | `Integer` | PK, Auto-increment | Event sequence ID |
 | `run_id` | `String(36)` | FK -> `solve_runs.id`, INDEX | Parent run ID |
 | `node_name` | `String(64)` | NOT NULL | LangGraph node name |
-| `event_type` | `String(32)` | NOT NULL | `started`, `completed`, `failed`, `interrupted`, `resumed` |
+| `event_type` | `String(32)` | NOT NULL | `started`, `completed`, `failed`, `interrupted`, `resumed`, `cancelled` |
 | `message` | `Text` | NOT NULL | Human-readable summary |
 | `created_at` | `DateTime(tz)` | NOT NULL | UTC timestamp |
 

@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from langgraph.errors import GraphInterrupt
@@ -19,6 +20,7 @@ from issue_solver.agent.nodes.approval import (
 )
 from issue_solver.agent.nodes.common import NodeDeps, run_node
 from issue_solver.agent.nodes.verify import route_after_tests
+from issue_solver.core.exceptions import GitHubClientError, PatchApplicationError
 from issue_solver.db.repository import RunRepository
 from node_support import (
     PLAN,
@@ -267,6 +269,83 @@ def test_run_node_still_records_and_raises_real_bugs(
 
     assert repository.get_run(RUN_ID).status == "failed"
     assert issubclass(GraphInterrupt, common.GraphBubbleUp)  # why the pause passes through
+
+
+# --- errors in a cancelled run are not failures ----------------------------------------------
+
+
+def _cancelled_run(repository: RunRepository) -> None:
+    repository.transition_status(RUN_ID, ["queued"], "cancelled")
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        PatchApplicationError("workspace is gone"),
+        GitHubClientError("git clone failed"),
+        FileNotFoundError("[Errno 2] No such file or directory"),
+        ZeroDivisionError("anything at all"),
+    ],
+)
+def test_an_error_in_a_cancelled_run_is_a_stop_not_a_failure(
+    tmp_path: Path, repository: RunRepository, error: Exception
+) -> None:
+    deps = _deps(tmp_path, repository)
+    _cancelled_run(repository)
+    # The cancel arrives while the step is running, after run_node's own pre-check.
+    deps.repository.transition_status(RUN_ID, ["cancelled"], "cancelled")
+
+    def fails() -> tuple[dict[str, Any], str]:
+        raise error
+
+    # Bypass the pre-check: this is a step that had already started when the cancel landed.
+    with patch.object(common, "is_cancelled", side_effect=[False, True]):
+        update = run_node(deps, make_state(), "explore_repo", fails)
+
+    assert update == {"error_message": "Run was cancelled"}
+    events = events_of(repository)
+    assert ("explore_repo", "cancelled", "explore_repo stopped: the run was cancelled") in events
+    assert not [e for e in events if e[1] == "failed"]
+    run = repository.get_run(RUN_ID, refresh=True)
+    assert run.status == "cancelled" and run.error_message is None  # no artifact error stored
+
+
+def test_the_same_errors_in_a_live_run_are_still_failures(
+    tmp_path: Path, repository: RunRepository
+) -> None:
+    deps = _deps(tmp_path, repository)
+
+    def fails() -> tuple[dict[str, Any], str]:
+        raise PatchApplicationError("workspace is gone")
+
+    update = run_node(deps, make_state(), "explore_repo", fails)
+
+    assert update["error_message"] == "explore_repo failed: workspace is gone"
+    assert repository.get_run(RUN_ID, refresh=True).status == "failed"
+
+
+def test_a_bug_in_a_live_run_still_raises(tmp_path: Path, repository: RunRepository) -> None:
+    deps = _deps(tmp_path, repository)
+
+    def crashes() -> tuple[dict[str, Any], str]:
+        raise ZeroDivisionError("bug")
+
+    with pytest.raises(ZeroDivisionError):
+        run_node(deps, make_state(), "some_node", crashes)
+
+
+def test_a_database_error_while_checking_for_cancel_does_not_hide_the_real_error(
+    tmp_path: Path, repository: RunRepository
+) -> None:
+    deps = _deps(tmp_path, repository)
+
+    def fails() -> tuple[dict[str, Any], str]:
+        raise PatchApplicationError("the real problem")
+
+    with patch.object(common, "is_cancelled", side_effect=[False, RuntimeError("db down")]):
+        update = run_node(deps, make_state(), "explore_repo", fails)
+
+    assert update["error_message"] == "explore_repo failed: the real problem"
 
 
 # --- the hard safety rule: no merge, no force-push, no push to main -------------------------

@@ -151,7 +151,7 @@ def build_graph(
     graph.add_conditional_edges(
         "await_human_approval",
         route_after_approval,
-        {"create_pr": "create_pr", "mark_rejected": "mark_rejected"},
+        {"create_pr": "create_pr", "mark_rejected": "mark_rejected", _FAIL: _FAIL},
     )
     graph.add_edge("create_pr", END)
     graph.add_edge("mark_rejected", END)
