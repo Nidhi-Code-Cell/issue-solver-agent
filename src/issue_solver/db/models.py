@@ -46,6 +46,8 @@ class SolveRun(Base):
     implementation_plan: Mapped[str | None] = mapped_column(Text)
     diff_patch: Mapped[str | None] = mapped_column(Text)
     test_command: Mapped[str] = mapped_column(String(256))
+    sandbox_image: Mapped[str | None] = mapped_column(String(256))
+    setup_command: Mapped[str | None] = mapped_column(String(256))
     test_passed: Mapped[bool | None] = mapped_column(Boolean)
     test_output: Mapped[str | None] = mapped_column(Text)
     retry_count: Mapped[int] = mapped_column(Integer, default=0)

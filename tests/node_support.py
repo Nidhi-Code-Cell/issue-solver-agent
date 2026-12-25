@@ -96,6 +96,8 @@ def make_state(**overrides: Any) -> AgentState:
         "issue_number": 42,
         "workspace_path": "",
         "test_command": "pytest",
+        "sandbox_image": "",
+        "setup_command": "",
         "max_retries": 3,
         "retry_count": 0,
         "issue_title": "paginate() drops the last item",

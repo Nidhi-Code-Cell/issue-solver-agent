@@ -88,3 +88,72 @@ def test_offline_mode_emits_sql(alembic_cfg: Config, capsys: pytest.CaptureFixtu
     command.upgrade(alembic_cfg, "head", sql=True)
 
     assert "CREATE TABLE solve_runs" in capsys.readouterr().out
+
+
+# --- 0002: per-run sandbox image and setup command (TASK-017) -------------------------------
+
+OLD_ROW = (
+    "INSERT INTO solve_runs (id, repo_url, issue_number, status, test_command, retry_count, "
+    "max_retries, created_at, updated_at) VALUES ('old-run', 'https://github.com/o/r', 1, "
+    "'completed', 'pytest', 0, 3, '2026-12-01 00:00:00', '2026-12-01 00:00:00')"
+)
+
+
+def _columns(engine: Engine) -> set[str]:
+    return {column["name"] for column in inspect(engine).get_columns("solve_runs")}
+
+
+def test_0002_adds_two_nullable_columns(alembic_cfg: Config, db_url: str) -> None:
+    command.upgrade(alembic_cfg, "0001")
+    engine = create_db_engine(db_url)
+    assert not {"sandbox_image", "setup_command"} & _columns(engine)
+    engine.dispose()
+
+    command.upgrade(alembic_cfg, "head")
+
+    engine = create_db_engine(db_url)
+    columns = {c["name"]: c for c in inspect(engine).get_columns("solve_runs")}
+    engine.dispose()
+    for name in ("sandbox_image", "setup_command"):
+        assert columns[name]["nullable"] is True
+        assert getattr(columns[name]["type"], "length", None) == 256
+
+
+def test_0002_keeps_existing_rows_and_leaves_the_new_columns_empty(
+    alembic_cfg: Config, db_url: str
+) -> None:
+    from sqlalchemy import text
+
+    command.upgrade(alembic_cfg, "0001")
+    engine = create_db_engine(db_url)
+    with engine.begin() as connection:
+        connection.execute(text(OLD_ROW))
+    engine.dispose()
+
+    command.upgrade(alembic_cfg, "head")
+
+    engine = create_db_engine(db_url)
+    with engine.connect() as connection:
+        row = connection.execute(
+            text("SELECT test_command, sandbox_image, setup_command FROM solve_runs")
+        ).one()
+    engine.dispose()
+    assert tuple(row) == ("pytest", None, None)
+
+
+def test_0002_downgrades_cleanly_and_keeps_rows(alembic_cfg: Config, db_url: str) -> None:
+    from sqlalchemy import text
+
+    command.upgrade(alembic_cfg, "head")
+    engine = create_db_engine(db_url)
+    with engine.begin() as connection:
+        connection.execute(text(OLD_ROW))
+    engine.dispose()
+
+    command.downgrade(alembic_cfg, "0001")
+
+    engine = create_db_engine(db_url)
+    assert not {"sandbox_image", "setup_command"} & _columns(engine)
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT count(*) FROM solve_runs")).scalar_one() == 1
+    engine.dispose()

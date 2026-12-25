@@ -48,6 +48,23 @@ _ARTIFACT_PATTERNS = (
     "htmlcov/",
 )
 _ERROR_TEXT_LIMIT = 500
+_GLOB_CHARACTERS = re.compile(r"([\\*?\[\]])")
+
+
+def _exclude_pattern(path: str) -> str:
+    """A ``.git/info/exclude`` line matching exactly ``path`` (relative to the repository root).
+
+    File names are untrusted: without escaping, a name such as ``*`` or ``!keep`` would be read
+    as a glob or a negation and hide (or fail to hide) other files.
+    """
+    if "\n" in path or "\r" in path:
+        raise PatchApplicationError("The install created a file name that cannot be handled")
+    escaped = _GLOB_CHARACTERS.sub(r"\\\1", path)
+    if escaped.startswith(("#", "!")):
+        escaped = "\\" + escaped
+    stripped = escaped.rstrip(" ")
+    escaped = stripped + "".join("\\ " for _ in range(len(escaped) - len(stripped)))
+    return "/" + escaped
 
 
 def _validate_run_id(run_id: str) -> str:
@@ -269,6 +286,32 @@ class WorkspaceManager:
         """
         self._git(["reset", "--hard", "HEAD"], check=True)
         self._git(["clean", "-fd"], check=True)
+
+    def hide_install_artifacts(self) -> list[str]:
+        """Keep what a dependency install created out of git, and undo what it changed.
+
+        Run once after the install phase. Tracked files the install touched (a rewritten
+        lockfile, say) are restored. Everything it *created* (``node_modules``, ``.deps``...)
+        is added to ``.git/info/exclude``, a file that is local to this clone and never part of
+        a commit. Excluded paths stay out of ``get_diff``, ``list_files``, ``git clean`` (so a
+        retry does not delete the installed dependencies) and the pushed commit.
+
+        Returns the hidden top-level paths (directories end with ``/``).
+        """
+        self._git(["reset", "--hard", "HEAD"], check=True)
+        result = self._git(
+            ["ls-files", "-z", "--others", "--exclude-standard", "--directory"], check=True
+        )
+        paths = [p for p in result.stdout.decode("utf-8", errors="replace").split("\0") if p]
+        if not paths:
+            return []
+        patterns = [_exclude_pattern(path) for path in paths]
+        exclude = self.repo_path / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        existing = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
+        separator = "" if not existing or existing.endswith("\n") else "\n"
+        exclude.write_text(existing + separator + "\n".join(patterns) + "\n", encoding="utf-8")
+        return paths
 
     def get_diff(self) -> str:
         """Return the unified diff of all changes (including new files) against HEAD."""

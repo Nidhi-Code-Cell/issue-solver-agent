@@ -101,6 +101,8 @@ class GraphRunExecutor:
                         issue_number=run.issue_number,
                         test_command=run.test_command,
                         max_retries=run.max_retries,
+                        sandbox_image=run.sandbox_image or "",
+                        setup_command=run.setup_command or "",
                     ),
                     thread_config(run.id),
                 )

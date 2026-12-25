@@ -15,6 +15,8 @@ class AgentState(TypedDict):
     issue_number: int
     workspace_path: str
     test_command: str
+    sandbox_image: str  # "" means the built-in image
+    setup_command: str  # "" means no dependency install
     max_retries: int
     retry_count: int
 

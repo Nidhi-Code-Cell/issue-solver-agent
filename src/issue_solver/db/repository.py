@@ -55,12 +55,16 @@ class RunRepository:
         test_command: str = "pytest",
         max_retries: int = 3,
         run_id: str | None = None,
+        sandbox_image: str | None = None,
+        setup_command: str | None = None,
     ) -> SolveRun:
         run = SolveRun(
             repo_url=repo_url,
             issue_number=issue_number,
             test_command=test_command,
             max_retries=max_retries,
+            sandbox_image=sandbox_image,
+            setup_command=setup_command,
         )
         if run_id is not None:
             run.id = run_id

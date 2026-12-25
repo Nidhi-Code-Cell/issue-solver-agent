@@ -73,7 +73,11 @@ def run_tests_in_sandbox(state: AgentState, deps: NodeDeps) -> StateUpdate:
         if not state["workspace_path"]:
             raise SandboxError("There is no workspace to test; the repository was not cloned")
 
-        result = deps.sandbox.run_tests(state["workspace_path"], state["test_command"])
+        workspace_path, command = state["workspace_path"], state["test_command"]
+        if state["sandbox_image"]:
+            result = deps.sandbox.run_tests(workspace_path, command, image=state["sandbox_image"])
+        else:  # the default image: call exactly as before
+            result = deps.sandbox.run_tests(workspace_path, command)
         output = _stored_output(result)
         # update_run redacts secrets from test_output before it is stored.
         deps.repository.update_run(run_id, test_passed=result.passed, test_output=output)

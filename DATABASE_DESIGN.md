@@ -32,6 +32,8 @@ Stores the lifecycle and latest artifacts of each issue-solving run.
 | `implementation_plan` | `Text` | NULLABLE | Generated implementation plan |
 | `diff_patch` | `Text` | NULLABLE | Unified git diff of generated changes |
 | `test_command` | `String(256)` | NOT NULL | Test command executed in sandbox |
+| `sandbox_image` | `String(256)` | NULLABLE | Image the run's tests and install use; `NULL` means the built-in image (added in migration `0002`) |
+| `setup_command` | `String(256)` | NULLABLE | Dependency install command run once before the tests; `NULL` means no install phase (migration `0002`) |
 | `test_passed` | `Boolean` | NULLABLE | Result of latest sandbox test run |
 | `test_output` | `Text` | NULLABLE | Truncated stdout/stderr from latest test run |
 | `retry_count` | `Integer` | NOT NULL, DEFAULT 0 | Current test-fix retry count |

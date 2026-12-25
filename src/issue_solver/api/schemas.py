@@ -11,15 +11,18 @@ from pydantic import (
     Field,
     PlainSerializer,
     StrictBool,
+    ValidationInfo,
     field_validator,
 )
 
 from issue_solver.core.exceptions import GitHubClientError
 from issue_solver.db.models import RunEvent, SolveRun
 from issue_solver.github.client import parse_repo_url
+from issue_solver.sandbox.runner import IMAGE_NAME_PATTERN
 
 MAX_ISSUE_NUMBER = 2_147_483_647  # solve_runs.issue_number is a 32-bit integer
 MAX_TEST_COMMAND_CHARS = 256  # solve_runs.test_command is String(256)
+MAX_IMAGE_CHARS = 200  # the image-name pattern's limit; solve_runs.sandbox_image is String(256)
 MAX_REVIEWER_CHARS = 128  # human_approvals.reviewer is String(128)
 MAX_COMMENT_CHARS = 2_000
 
@@ -51,6 +54,10 @@ class CreateRunRequest(BaseModel):
     issue_number: int = Field(strict=True, gt=0, le=MAX_ISSUE_NUMBER)
     max_retries: int = Field(default=3, strict=True, ge=1, le=10)
     test_command: str = Field(default="pytest", min_length=1, max_length=MAX_TEST_COMMAND_CHARS)
+    # Optional: verify in another image (it must be allowed by the operator) after installing
+    # dependencies with setup_command. Both are checked against the settings by the route.
+    sandbox_image: str | None = Field(default=None, min_length=1, max_length=MAX_IMAGE_CHARS)
+    setup_command: str | None = Field(default=None, min_length=1, max_length=MAX_TEST_COMMAND_CHARS)
 
     @field_validator("repo_url")
     @classmethod
@@ -61,18 +68,27 @@ class CreateRunRequest(BaseModel):
         except GitHubClientError as exc:
             raise ValueError(str(exc)) from exc
 
-    @field_validator("test_command")
+    @field_validator("test_command", "setup_command")
     @classmethod
-    def _must_be_a_parsable_command(cls, value: str) -> str:
-        """The sandbox runs the command as an argument list; reject what it could not parse."""
+    def _must_be_a_parsable_command(cls, value: str | None, info: ValidationInfo) -> str | None:
+        """The sandbox runs a command as an argument list; reject what it could not parse."""
+        if value is None:
+            return None
         if "\x00" in value:
-            raise ValueError("test_command must not contain NUL characters")
+            raise ValueError(f"{info.field_name} must not contain NUL characters")
         try:
             parts = shlex.split(value)
         except ValueError as exc:
-            raise ValueError(f"test_command could not be parsed: {exc}") from exc
+            raise ValueError(f"{info.field_name} could not be parsed: {exc}") from exc
         if not parts or not parts[0]:
-            raise ValueError("test_command must not be empty")
+            raise ValueError(f"{info.field_name} must not be empty")
+        return value
+
+    @field_validator("sandbox_image")
+    @classmethod
+    def _must_look_like_an_image_name(cls, value: str | None) -> str | None:
+        if value is not None and IMAGE_NAME_PATTERN.fullmatch(value) is None:
+            raise ValueError("sandbox_image is not a valid image name")
         return value
 
 
@@ -181,6 +197,8 @@ class RunDetail(BaseModel):
     diff_patch: str | None
     test_passed: bool | None
     test_output: str | None
+    sandbox_image: str | None
+    setup_command: str | None
     retry_count: int
     max_retries: int
     branch_name: str | None
@@ -202,6 +220,8 @@ class RunDetail(BaseModel):
             diff_patch=run.diff_patch,
             test_passed=run.test_passed,
             test_output=run.test_output,
+            sandbox_image=run.sandbox_image,
+            setup_command=run.setup_command,
             retry_count=run.retry_count,
             max_retries=run.max_retries,
             branch_name=run.branch_name,

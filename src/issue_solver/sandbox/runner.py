@@ -6,6 +6,8 @@ privilege escalation, no network, memory/CPU/pid limits, a timeout) and is alway
 """
 
 import logging
+import os
+import re
 import shlex
 import time
 from collections import deque
@@ -35,11 +37,71 @@ DOCKER_PING_TIMEOUT_SECONDS = 3
 DOCKER_SLOW_PING_TIMEOUT_SECONDS = 10  # one retry when the daemon is reachable but slow
 CONTAINER_LABEL = {"issue-solver.role": "sandbox"}
 
+# Install phase (TASK-017): the only container that gets network access.
+SETUP_TMPFS_OPTIONS = "size=512M,noexec,nosuid,nodev"  # package managers cache under /tmp
+SETUP_PIDS_LIMIT = 256  # npm and pip spawn many short-lived processes
+GIT_DIRECTORY = f"{CONTAINER_WORKDIR}/.git"
+GIT_MASK_OPTIONS = "size=1M,noexec,nosuid,nodev"
+IMAGE_NAME_PATTERN = re.compile(r"[a-z0-9][a-z0-9._/:@-]{0,199}")
+
 # The only environment the container receives. Never add host variables or secrets here.
 CONTAINER_ENV = {
     "PYTEST_ADDOPTS": "-p no:cacheprovider",  # the workspace is read-only
     "PYTHONDONTWRITEBYTECODE": "1",
+    # The user has no home directory, and images other than ours point HOME somewhere that does
+    # not exist or is not writable. /tmp is the writable tmpfs.
+    "HOME": "/tmp",
 }
+
+
+def split_command(command: str, label: str) -> list[str]:
+    """Split a command into argv. The container runs it directly, with no shell involved.
+
+    A shell is still reachable on purpose (``sh -c "a && b"``), but only inside the container.
+    """
+    if not isinstance(command, str) or not command.strip():
+        raise SandboxError(f"{label} must not be empty")
+    if len(command) > MAX_COMMAND_CHARS or "\x00" in command:
+        raise SandboxError(f"{label} is too long or contains invalid characters")
+    try:
+        argv = shlex.split(command)
+    except ValueError as exc:
+        raise SandboxError(f"{label} could not be parsed: {exc}") from exc
+    if not argv or not argv[0]:
+        raise SandboxError(f"{label} must not be empty")
+    return argv
+
+
+def validate_image(image: str | None, settings: Settings) -> str:
+    """The image to use: the default, or one the operator listed in ``ALLOWED_SANDBOX_IMAGES``.
+
+    Anyone who can call the API could otherwise make the host run any image, so the choice is
+    limited to an allowlist. Images are never pulled automatically (see ``_ensure_image``).
+    """
+    chosen = settings.sandbox_image if image is None else image
+    if not isinstance(chosen, str) or IMAGE_NAME_PATTERN.fullmatch(chosen) is None:
+        raise SandboxError("Sandbox image name is not valid")
+    if chosen not in settings.allowed_images:
+        raise SandboxError(
+            f"Sandbox image '{chosen}' is not allowed. Add it to ALLOWED_SANDBOX_IMAGES "
+            "in .env (and docker pull it) to use it."
+        )
+    return chosen
+
+
+def _setup_user() -> str:
+    """The user the install container runs as.
+
+    Files it creates (``node_modules``...) land in the host's workspace folder. On Linux a
+    file owned by uid 10001 could not be deleted by the host user afterwards, so the install
+    runs as the host's own (non-root) user there. Anywhere else, or when the host user is
+    root, it uses the same fixed non-root user as the tests.
+    """
+    getuid = getattr(os, "getuid", None)
+    getgid = getattr(os, "getgid", None)
+    if getuid is None or getgid is None or getuid() == 0:
+        return SANDBOX_USER
+    return f"{getuid()}:{getgid()}"
 
 
 def _ping_docker(timeout: int) -> bool:
@@ -105,21 +167,61 @@ class DockerSandboxRunner:
         workspace_path: str | Path,
         test_command: str,
         timeout_seconds: int | None = None,
+        image: str | None = None,
     ) -> SandboxResult:
-        """Run ``test_command`` against ``workspace_path`` in an isolated container."""
+        """Run ``test_command`` against ``workspace_path`` in an isolated container.
+
+        The tests never get network access and see the workspace read-only, whatever the image.
+        """
         host_path = self._validate_workspace(workspace_path)
         command = self._parse_command(test_command)
         timeout = self._validate_timeout(timeout_seconds)
-        self._ensure_image()
+        chosen = validate_image(image, self._settings)
+        self._ensure_image(chosen)
+        return self._execute(chosen, command, self._container_options(host_path), timeout, "Test")
 
+    def run_setup(
+        self,
+        workspace_path: str | Path,
+        setup_command: str,
+        timeout_seconds: int | None = None,
+        image: str | None = None,
+    ) -> SandboxResult:
+        """Run ``setup_command`` (install dependencies) before the tests, with network access.
+
+        This is the one container that can reach the network, so it is opt-in
+        (``SANDBOX_SETUP_ENABLED``). Everything else about it is as strict as the test
+        container, except that it may write to the workspace; see ``_setup_options``.
+        """
+        if not self._settings.sandbox_setup_enabled:
+            raise SandboxError(
+                "The dependency install phase is disabled. Set SANDBOX_SETUP_ENABLED=true "
+                "in .env to allow it (see SECURITY.md)."
+            )
+        host_path = self._validate_workspace(workspace_path)
+        command = split_command(setup_command, "Setup command")
+        timeout = self._validate_timeout(
+            self._settings.sandbox_setup_timeout_seconds
+            if timeout_seconds is None
+            else timeout_seconds
+        )
+        chosen = validate_image(image, self._settings)
+        self._ensure_image(chosen)
+        return self._execute(chosen, command, self._setup_options(host_path), timeout, "Setup")
+
+    def _execute(
+        self,
+        image: str,
+        command: list[str],
+        options: dict[str, Any],
+        timeout: int,
+        label: str,
+    ) -> SandboxResult:
+        """Start one container, wait for it, collect its output, and always remove it."""
         container: Container | None = None
         started = time.monotonic()
         try:
-            container = self._client.containers.run(
-                self._settings.sandbox_image,
-                command,
-                **self._container_options(host_path),
-            )
+            container = self._client.containers.run(image, command, **options)
             exit_code, timed_out = self._wait(container, timeout)
             oom_killed = self._was_oom_killed(container)
             raw_output = self._read_logs(container)
@@ -130,7 +232,7 @@ class DockerSandboxRunner:
                 self._remove(container)
 
         parsed = parse_test_output(raw_output)
-        summary = self._with_reason(parsed.summary, timed_out, oom_killed, timeout)
+        summary = self._with_reason(parsed.summary, timed_out, oom_killed, timeout, label)
         result = SandboxResult(
             passed=exit_code == 0 and not timed_out,
             exit_code=exit_code,
@@ -141,7 +243,8 @@ class DockerSandboxRunner:
             duration_seconds=round(time.monotonic() - started, 2),
         )
         logger.info(
-            "Sandbox run finished: passed=%s exit_code=%s timed_out=%s oom_killed=%s",
+            "Sandbox %s run finished: passed=%s exit_code=%s timed_out=%s oom_killed=%s",
+            label.lower(),
             result.passed,
             result.exit_code,
             result.timed_out,
@@ -166,18 +269,7 @@ class DockerSandboxRunner:
 
     @staticmethod
     def _parse_command(test_command: str) -> list[str]:
-        """Split into argv. The container runs it directly, with no shell involved."""
-        if not isinstance(test_command, str) or not test_command.strip():
-            raise SandboxError("Test command must not be empty")
-        if len(test_command) > MAX_COMMAND_CHARS or "\x00" in test_command:
-            raise SandboxError("Test command is too long or contains invalid characters")
-        try:
-            argv = shlex.split(test_command)
-        except ValueError as exc:
-            raise SandboxError(f"Test command could not be parsed: {exc}") from exc
-        if not argv or not argv[0]:
-            raise SandboxError("Test command must not be empty")
-        return argv
+        return split_command(test_command, "Test command")
 
     def _validate_timeout(self, timeout_seconds: int | None) -> int:
         timeout = (
@@ -187,16 +279,16 @@ class DockerSandboxRunner:
             raise SandboxError(f"Timeout must be between 1 and {MAX_TIMEOUT_SECONDS} seconds")
         return timeout
 
-    def _ensure_image(self) -> None:
+    def _ensure_image(self, image: str) -> None:
         """Fail clearly if the image is missing, rather than letting Docker pull it."""
-        image = self._settings.sandbox_image
         try:
             self._client.images.get(image)
         except ImageNotFound as exc:
-            raise SandboxError(
-                f"Sandbox image '{image}' not found. Build it with: "
-                f"docker build -t {image} docker/sandbox"
-            ) from exc
+            if image == self._settings.sandbox_image:
+                hint = f"Build it with: docker build -t {image} docker/sandbox"
+            else:
+                hint = f"Pull it with: docker pull {image}"
+            raise SandboxError(f"Sandbox image '{image}' not found. {hint}") from exc
         except (DockerException, requests.RequestException) as exc:
             raise SandboxError(f"Cannot reach Docker. Is Docker Desktop running? ({exc})") from exc
 
@@ -224,6 +316,30 @@ class DockerSandboxRunner:
             "nano_cpus": settings.sandbox_cpu_nano,
             "pids_limit": settings.sandbox_pids_limit,
         }
+
+    def _setup_options(self, host_path: Path) -> dict[str, Any]:
+        """Options for the install container: the test options, minus what installing cannot do.
+
+        Differences, each deliberate: network on (the point of the phase); the workspace is
+        writable (dependencies are installed into it); ``.git`` is hidden behind an empty
+        tmpfs so install code cannot plant hooks or config that git later runs on the host;
+        more memory, processes and /tmp space, which package managers need. No secrets are
+        passed, and every other flag stays as strict as for the tests.
+        """
+        settings = self._settings
+        options = self._container_options(host_path)
+        options.update(
+            {
+                "user": _setup_user(),
+                "volumes": {str(host_path): {"bind": CONTAINER_WORKDIR, "mode": "rw"}},
+                "tmpfs": {"/tmp": SETUP_TMPFS_OPTIONS, GIT_DIRECTORY: GIT_MASK_OPTIONS},
+                "network_mode": "bridge",
+                "mem_limit": settings.sandbox_setup_mem_limit,
+                "memswap_limit": settings.sandbox_setup_mem_limit,
+                "pids_limit": SETUP_PIDS_LIMIT,
+            }
+        )
+        return options
 
     @staticmethod
     def _wait(container: Container, timeout: int) -> tuple[int | None, bool]:
@@ -282,10 +398,12 @@ class DockerSandboxRunner:
             logger.error("Failed to remove sandbox container %s", container.short_id, exc_info=True)
 
     @staticmethod
-    def _with_reason(summary: str, timed_out: bool, oom_killed: bool, timeout: int) -> str:
+    def _with_reason(
+        summary: str, timed_out: bool, oom_killed: bool, timeout: int, label: str = "Test"
+    ) -> str:
         reasons = []
         if timed_out:
-            reasons.append(f"Test run timed out after {timeout}s and was killed.")
+            reasons.append(f"{label} run timed out after {timeout}s and was killed.")
         if oom_killed:
-            reasons.append("Test run was killed for exceeding the memory limit.")
+            reasons.append(f"{label} run was killed for exceeding the memory limit.")
         return "\n".join([*reasons, summary]).strip() if reasons else summary
