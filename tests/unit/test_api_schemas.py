@@ -188,8 +188,9 @@ def test_run_detail_has_exactly_the_documented_fields() -> None:
 
     assert list(payload) == [
         "run_id", "repo_url", "issue_number", "issue_title", "status", "root_cause",
-        "implementation_plan", "diff_patch", "test_passed", "test_output", "retry_count",
-        "max_retries", "branch_name", "pr_url", "error_message", "created_at", "updated_at",
+        "implementation_plan", "diff_patch", "test_passed", "test_output", "sandbox_image",
+        "setup_command", "retry_count", "max_retries", "branch_name", "pr_url", "error_message",
+        "created_at", "updated_at",
     ]  # fmt: skip
     assert payload["run_id"] == "550e8400-e29b-41d4-a716-446655440000"
     assert payload["created_at"] == "2026-12-17T15:30:00Z"
@@ -245,3 +246,64 @@ def test_event_item_has_exactly_the_documented_fields() -> None:
         "message": "Fetched issue #42 with 3 comments",
         "created_at": "2026-12-17T15:30:02Z",
     }
+
+
+# --- sandbox_image and setup_command (TASK-017) ----------------------------------------------
+
+
+def _request(**overrides: Any) -> dict[str, Any]:
+    return {"repo_url": REPO, "issue_number": 42, **overrides}
+
+
+def test_the_new_request_fields_default_to_none() -> None:
+    request = CreateRunRequest(**_request())
+    assert request.sandbox_image is None
+    assert request.setup_command is None
+
+
+def test_the_new_request_fields_are_accepted_and_trimmed() -> None:
+    request = CreateRunRequest(**_request(sandbox_image=" node:20-slim ", setup_command=" npm ci "))
+    assert (request.sandbox_image, request.setup_command) == ("node:20-slim", "npm ci")
+
+
+@pytest.mark.parametrize(
+    "image",
+    ["UPPER", "a b", "-x", "a;rm", "a" * 201, "", "node:20\nslim", "node/../x:1;"],
+)
+def test_a_bad_image_name_is_rejected(image: str) -> None:
+    with pytest.raises(ValueError):
+        CreateRunRequest(**_request(sandbox_image=image))
+
+
+@pytest.mark.parametrize("image", ["node:20-slim", "maven:3.9-eclipse-temurin-21", "ghcr.io/o/i:1"])
+def test_ordinary_image_names_are_accepted(image: str) -> None:
+    assert CreateRunRequest(**_request(sandbox_image=image)).sandbox_image == image
+
+
+@pytest.mark.parametrize("command", ["", "   ", "echo 'x", "a\x00b", "x" * 257])
+def test_a_bad_setup_command_is_rejected_with_its_own_field_name(command: str) -> None:
+    with pytest.raises(ValueError) as caught:
+        CreateRunRequest(**_request(setup_command=command))
+    assert "setup_command" in str(caught.value)
+
+
+def test_a_bad_test_command_still_names_test_command() -> None:
+    with pytest.raises(ValueError) as caught:
+        CreateRunRequest(**_request(test_command="echo 'x"))
+    assert "test_command could not be parsed" in str(caught.value)
+
+
+@pytest.mark.parametrize("field", ["sandbox_image", "setup_command"])
+@pytest.mark.parametrize("value", [123, ["npm", "ci"], True, {"a": 1}])
+def test_the_new_fields_must_be_strings(field: str, value: Any) -> None:
+    with pytest.raises(ValueError):
+        CreateRunRequest(**_request(**{field: value}))
+
+
+def test_the_detail_shows_what_the_run_was_asked_to_use() -> None:
+    detail = json.loads(
+        RunDetail.from_run(
+            make_run(sandbox_image="node:20-slim", setup_command="npm ci")
+        ).model_dump_json()
+    )
+    assert (detail["sandbox_image"], detail["setup_command"]) == ("node:20-slim", "npm ci")

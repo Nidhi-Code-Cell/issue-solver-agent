@@ -57,6 +57,8 @@ def test_state_can_be_built_and_is_a_plain_dict() -> None:
         "issue_number": 1,
         "workspace_path": "/w/r1",
         "test_command": "pytest",
+        "sandbox_image": "",
+        "setup_command": "",
         "max_retries": 3,
         "retry_count": 0,
         "issue_title": "t",

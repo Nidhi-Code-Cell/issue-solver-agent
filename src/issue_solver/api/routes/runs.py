@@ -5,7 +5,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Path, Query
 
-from issue_solver.api.dependencies import ExecutorDep, RepositoryDep
+from issue_solver.api.dependencies import ExecutorDep, RepositoryDep, SettingsDep
 from issue_solver.api.schemas import (
     ApprovalResponse,
     ApproveRequest,
@@ -18,7 +18,10 @@ from issue_solver.api.schemas import (
     RunListResponse,
     RunSummary,
 )
+from issue_solver.core.config import Settings
+from issue_solver.core.exceptions import SandboxError
 from issue_solver.db.models import RunStatus
+from issue_solver.sandbox.runner import validate_image
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/runs", tags=["runs"])
@@ -33,19 +36,40 @@ CANCELLABLE = [RunStatus.QUEUED, RunStatus.RUNNING]
 API_NODE = "api"
 
 
+def _check_sandbox_options(body: CreateRunRequest, settings: Settings) -> None:
+    """Refuse a run that asks for something this server is not set up to do.
+
+    Found out here, at submit time, rather than minutes later as a failed run.
+    """
+    try:
+        if body.sandbox_image is not None:
+            validate_image(body.sandbox_image, settings)
+        if body.setup_command is not None and not settings.sandbox_setup_enabled:
+            raise SandboxError(
+                "setup_command is disabled on this server. Set SANDBOX_SETUP_ENABLED=true "
+                "in .env and restart it to allow dependency installs (see SECURITY.md)."
+            )
+    except SandboxError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @router.post("", status_code=202, response_model=RunCreatedResponse)
 def submit_run(
     body: CreateRunRequest,
     background_tasks: BackgroundTasks,
     repository: RepositoryDep,
     executor: ExecutorDep,
+    settings: SettingsDep,
 ) -> RunCreatedResponse:
     """Store a new run as ``queued`` and start solving it in the background."""
+    _check_sandbox_options(body, settings)
     run = repository.create_run(
         body.repo_url,
         body.issue_number,
         test_command=body.test_command,
         max_retries=body.max_retries,
+        sandbox_image=body.sandbox_image,
+        setup_command=body.setup_command,
     )
     background_tasks.add_task(executor.execute, run.id)
     return RunCreatedResponse.from_run(run)

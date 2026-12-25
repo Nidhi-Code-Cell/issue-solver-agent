@@ -556,3 +556,183 @@ def test_initial_state_has_exactly_the_documented_fields() -> None:
 
 
 _ = issue_context  # re-exported helper kept available for readers extending these tests
+
+
+# --- dependency install phase (TASK-017) -----------------------------------------------------
+
+
+class InstallingSandbox:
+    """A sandbox double with an install phase that really writes ``node_modules`` to disk."""
+
+    def __init__(self, root: Path, install_result: Any = None) -> None:
+        self.setup_calls: list[tuple[str, str | None]] = []
+        self.test_calls: list[tuple[str, str | None, bool]] = []
+        self.mock = content_based_sandbox(root, FIXED_LINE)
+        verdict = self.mock.run_tests.side_effect
+        self._install_result = install_result
+
+        def install(
+            workspace_path: str,
+            command: str,
+            timeout_seconds: int | None = None,
+            image: str | None = None,
+        ) -> Any:
+            self.setup_calls.append((command, image))
+            if self._install_result is not None:
+                return self._install_result
+            dependency = Path(workspace_path) / "node_modules" / "dep"
+            dependency.mkdir(parents=True, exist_ok=True)
+            (dependency / "index.js").write_text("module.exports = 1\n")
+            (Path(workspace_path) / "package.json").write_text('{"rewritten": "by the install"}\n')
+            return sandbox_result(True, output="added 1 package")
+
+        def run(
+            workspace_path: str,
+            command: str,
+            timeout_seconds: int | None = None,
+            image: str | None = None,
+        ) -> Any:
+            present = (Path(workspace_path) / "node_modules" / "dep" / "index.js").exists()
+            self.test_calls.append((command, image, present))
+            return verdict(workspace_path, command, timeout_seconds)
+
+        self.mock.run_setup.side_effect = install
+        self.mock.run_tests.side_effect = run
+
+
+def _git_ls_tree(remote: Path, branch: str) -> list[str]:
+    result = subprocess.run(
+        ["git", "ls-tree", "-r", "--name-only", branch],
+        cwd=remote,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.split()
+
+
+def test_a_run_without_a_setup_command_never_touches_the_install_phase(
+    envs: Any, tmp_path: Path
+) -> None:
+    sandbox = InstallingSandbox(tmp_path / "ws")
+    env = envs(happy_llm(), sandbox=sandbox.mock)
+
+    env.start()
+
+    assert sandbox.setup_calls == []
+    assert events_of(env.repository, "setup_sandbox") == []
+    assert env.paused_at() == ("await_human_approval",)
+
+
+def test_the_install_runs_after_diagnosis_and_before_the_first_patch(
+    envs: Any, tmp_path: Path
+) -> None:
+    sandbox = InstallingSandbox(tmp_path / "ws")
+    env = envs(happy_llm(), sandbox=sandbox.mock)
+
+    env.start(setup_command="npm ci", sandbox_image="node:20-slim")
+
+    nodes = [e.node_name for e in env.repository.list_events(RUN_ID) if e.event_type == "completed"]
+    assert nodes.index("diagnose_and_plan") < nodes.index("setup_sandbox")
+    assert nodes.index("setup_sandbox") < nodes.index("generate_and_apply_patch")
+    assert sandbox.setup_calls == [("npm ci", "node:20-slim")]
+    assert env.paused_at() == ("await_human_approval",)
+
+
+def test_the_chosen_image_reaches_both_the_install_and_the_tests(envs: Any, tmp_path: Path) -> None:
+    sandbox = InstallingSandbox(tmp_path / "ws")
+    env = envs(happy_llm(), sandbox=sandbox.mock)
+
+    env.start(setup_command="npm ci", sandbox_image="node:20-slim", test_command="npm test")
+
+    assert sandbox.setup_calls == [("npm ci", "node:20-slim")]
+    assert sandbox.test_calls == [("npm test", "node:20-slim", True)]
+
+
+def test_the_default_image_is_not_named_when_none_was_chosen(envs: Any, tmp_path: Path) -> None:
+    sandbox = InstallingSandbox(tmp_path / "ws")
+    env = envs(happy_llm(), sandbox=sandbox.mock)
+
+    env.start(setup_command="pip install -r requirements.txt")
+
+    assert sandbox.setup_calls == [("pip install -r requirements.txt", None)]
+    assert sandbox.test_calls[0][1] is None
+
+
+def test_the_install_runs_once_and_a_retry_keeps_the_installed_dependencies(
+    envs: Any, tmp_path: Path
+) -> None:
+    sandbox = InstallingSandbox(tmp_path / "ws")
+    env = envs(scripted_llm(DIAGNOSIS, WRONG_PATCH, ANALYSIS, GOOD_PATCH), sandbox=sandbox.mock)
+
+    env.start(setup_command="npm ci")
+
+    assert len(sandbox.setup_calls) == 1  # not once per attempt
+    assert len(sandbox.test_calls) == 2  # the wrong patch, then the right one
+    assert [present for _, _, present in sandbox.test_calls] == [True, True]
+    assert reload_run(env).retry_count == 1
+
+
+def test_install_leftovers_never_reach_the_diff_the_reviewer_sees(
+    envs: Any, tmp_path: Path
+) -> None:
+    sandbox = InstallingSandbox(tmp_path / "ws")
+    env = envs(happy_llm(), sandbox=sandbox.mock)
+
+    env.start(setup_command="npm ci")
+
+    diff = reload_run(env).diff_patch or ""
+    assert "+    end = start + page_size" in diff
+    assert "node_modules" not in diff
+    assert "package.json" not in diff  # also created by the install
+
+
+def test_install_leftovers_never_reach_the_pushed_branch(
+    envs: Any, tmp_path: Path, remote: Path
+) -> None:
+    sandbox = InstallingSandbox(tmp_path / "ws")
+    env = envs(happy_llm(), sandbox=sandbox.mock)
+    env.start(setup_command="npm ci")
+
+    env.resume(APPROVE)
+
+    files = _git_ls_tree(remote, BRANCH)
+    assert "pagination.py" in files
+    assert not [name for name in files if name.startswith("node_modules")]
+    assert "package.json" not in files
+    assert "end = start + page_size\n" in remote_file(remote, BRANCH, "pagination.py")
+
+
+def test_a_failed_install_stops_the_run_before_any_patch_is_written(
+    envs: Any, tmp_path: Path
+) -> None:
+    failed = sandbox_result(False, exit_code=1, output="npm ERR! 404 Not Found - GET lodahs")
+    sandbox = InstallingSandbox(tmp_path / "ws", install_result=failed)
+    # Only the diagnosis is scripted: asking the model for a patch would raise.
+    env = envs(scripted_llm(DIAGNOSIS), sandbox=sandbox.mock)
+
+    env.start(setup_command="npm ci")
+
+    run = reload_run(env)
+    assert run.status == "failed"
+    assert run.error_message is not None
+    assert "dependency install failed (exit code 1)" in run.error_message
+    assert "404 Not Found" in run.error_message
+    assert "npm ERR! 404" in (run.test_output or "")
+    assert sandbox.test_calls == []
+    assert events_of(env.repository, "generate_and_apply_patch") == []
+    assert env.github.open_pull_request.call_count == 0
+
+
+def test_a_disabled_install_phase_fails_the_run_with_the_reason(envs: Any, tmp_path: Path) -> None:
+    sandbox = InstallingSandbox(tmp_path / "ws")
+    sandbox.mock.run_setup.side_effect = SandboxError(
+        "The dependency install phase is disabled. Set SANDBOX_SETUP_ENABLED=true"
+    )
+    env = envs(scripted_llm(DIAGNOSIS), sandbox=sandbox.mock)
+
+    env.start(setup_command="npm ci")
+
+    run = reload_run(env)
+    assert run.status == "failed"
+    assert "SANDBOX_SETUP_ENABLED" in (run.error_message or "")

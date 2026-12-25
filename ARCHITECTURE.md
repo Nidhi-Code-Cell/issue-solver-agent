@@ -82,6 +82,9 @@ fetch_issue  --->  explore_repo  --->  diagnose_and_plan  --->  generate_and_app
 1. **`fetch_issue`**: Calls GitHub API; populates `issue_title`, `issue_body`, `issue_labels`, `issue_comments`.
 2. **`explore_repo`**: Clones target repo into `/tmp/workspaces/{run_id}` (configurable); builds file tree and locates candidate files.
 3. **`diagnose_and_plan`**: Produces `root_cause` and structured `implementation_plan`.
+   3b. **`setup_sandbox`** (only when the run has a `setup_command`): installs the repository's
+   dependencies once, in a separate network-enabled container, then hides what it created from git
+   (see `SECURITY.md` section 1a). Retries do not repeat it.
 4. **`generate_and_apply_patch`**: Generates edits and applies them to the local workspace; stores `diff_patch`.
 5. **`run_tests_in_sandbox`**: Mounts workspace into hardened Docker container, runs test command, captures exit code and truncated logs.
 6. **`analyze_test_failure`**: Parses traceback/assertion errors and increments `retry_count` before looping back to patch generation.

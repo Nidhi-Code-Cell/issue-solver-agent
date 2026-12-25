@@ -2,7 +2,7 @@
 
 Flow (ARCHITECTURE.md section 4)::
 
-    fetch_issue -> explore_repo -> diagnose_and_plan -> generate_and_apply_patch
+    fetch_issue -> explore_repo -> diagnose_and_plan -> [setup_sandbox] -> generate_and_apply_patch
                                                               |        ^
                                                               v        | (retry_count + 1)
                                                      run_tests_in_sandbox -> analyze_test_failure
@@ -16,6 +16,9 @@ Flow (ARCHITECTURE.md section 4)::
                                           create_pr    mark_rejected -> END
                                               |
                                              END
+
+``setup_sandbox`` (install the repository's dependencies, once) only runs when the run has a
+``setup_command``; otherwise ``diagnose_and_plan`` goes straight to patching.
 
 Any step that fails returns ``error_message`` and the graph goes straight to ``mark_failed``.
 A run's checkpoints are keyed by ``thread_id = run_id`` (see ``thread_config``).
@@ -39,6 +42,7 @@ from issue_solver.agent.nodes.approval import (
 from issue_solver.agent.nodes.common import NodeDeps
 from issue_solver.agent.nodes.investigate import diagnose_and_plan, explore_repo, fetch_issue
 from issue_solver.agent.nodes.patch import generate_and_apply_patch
+from issue_solver.agent.nodes.setup import setup_sandbox
 from issue_solver.agent.nodes.verify import (
     analyze_test_failure,
     mark_failed,
@@ -48,7 +52,7 @@ from issue_solver.agent.nodes.verify import (
 from issue_solver.agent.state import AgentState
 
 # LangGraph stops a run after this many steps. Its default of 25 is too small: a run with
-# max_retries=10 needs about 35 (5 to reach the first test run, then 3 per retry).
+# max_retries=10 needs about 36 (6 to reach the first test run, then 3 per retry).
 GRAPH_RECURSION_LIMIT = 100
 
 _FAIL = "mark_failed"
@@ -61,6 +65,8 @@ def initial_state(
     issue_number: int,
     test_command: str = "pytest",
     max_retries: int = 3,
+    sandbox_image: str = "",
+    setup_command: str = "",
 ) -> AgentState:
     """The state a run starts with. Everything else is filled in by the nodes."""
     return {
@@ -69,6 +75,8 @@ def initial_state(
         "issue_number": issue_number,
         "workspace_path": "",
         "test_command": test_command,
+        "sandbox_image": sandbox_image,
+        "setup_command": setup_command,
         "max_retries": max_retries,
         "retry_count": 0,
         "issue_title": "",
@@ -104,6 +112,13 @@ def _continue_unless_failed(next_node: str) -> Callable[[AgentState], str]:
     return route
 
 
+def _route_after_diagnosis(state: AgentState) -> str:
+    """Install dependencies first when the run asked for it, otherwise go straight to patching."""
+    if state["error_message"]:
+        return _FAIL
+    return "setup_sandbox" if state["setup_command"] else "generate_and_apply_patch"
+
+
 def build_graph(
     deps: NodeDeps, checkpointer: BaseCheckpointSaver[str]
 ) -> CompiledStateGraph[AgentState, None, AgentState, AgentState]:
@@ -116,6 +131,7 @@ def build_graph(
         "fetch_issue": fetch_issue,
         "explore_repo": explore_repo,
         "diagnose_and_plan": diagnose_and_plan,
+        "setup_sandbox": setup_sandbox,
         "generate_and_apply_patch": generate_and_apply_patch,
         "run_tests_in_sandbox": run_tests_in_sandbox,
         "analyze_test_failure": analyze_test_failure,
@@ -131,7 +147,7 @@ def build_graph(
     for source, target in (
         ("fetch_issue", "explore_repo"),
         ("explore_repo", "diagnose_and_plan"),
-        ("diagnose_and_plan", "generate_and_apply_patch"),
+        ("setup_sandbox", "generate_and_apply_patch"),
         ("generate_and_apply_patch", "run_tests_in_sandbox"),
         ("analyze_test_failure", "generate_and_apply_patch"),
     ):
@@ -139,6 +155,15 @@ def build_graph(
             source, _continue_unless_failed(target), {target: target, _FAIL: _FAIL}
         )
 
+    graph.add_conditional_edges(
+        "diagnose_and_plan",
+        _route_after_diagnosis,
+        {
+            "setup_sandbox": "setup_sandbox",
+            "generate_and_apply_patch": "generate_and_apply_patch",
+            _FAIL: _FAIL,
+        },
+    )
     graph.add_conditional_edges(
         "run_tests_in_sandbox",
         route_after_tests,

@@ -28,11 +28,24 @@ Submit a new GitHub issue to solve.
     "repo_url": "https://github.com/owner/repo",
     "issue_number": 42,
     "max_retries": 3,
-    "test_command": "pytest"
+    "test_command": "pytest",
+    "sandbox_image": "node:20-slim",
+    "setup_command": "npm ci"
   }
   ```
   - `max_retries` (optional, default `3`, range `1..10`)
   - `test_command` (optional, default `"pytest"`)
+  - `sandbox_image` (optional, default: the built-in Python image). Image to run the tests in.
+    Must be the built-in image or listed in the server's `ALLOWED_SANDBOX_IMAGES`, and must already
+    exist locally (`docker pull`); it is never pulled automatically. Max 200 characters.
+  - `setup_command` (optional, default: none). Installs dependencies **before** the tests, in a
+    separate container that has network access. Runs once per run, as an argument list (no shell;
+    write `sh -c "a && b"` for a shell). Dependencies must be installed inside the repository
+    folder (`npm ci`, `pip install --target .deps ...`); anything the install creates is kept out
+    of the diff and the pull request. Disabled unless the server sets `SANDBOX_SETUP_ENABLED=true`.
+    The tests themselves never get network access. Python example:
+    `"setup_command": "pip install --target .deps -r requirements.txt"` with
+    `"test_command": "env PYTHONPATH=.deps pytest"`.
 - **Response `202 Accepted`:**
   ```json
   {
@@ -43,7 +56,10 @@ Submit a new GitHub issue to solve.
     "created_at": "2026-12-17T15:30:00Z"
   }
   ```
-- **Error Responses:** `422 Unprocessable Entity` (invalid GitHub URL or non-positive issue number).
+- **Error Responses:** `422 Unprocessable Entity` (invalid GitHub URL, non-positive issue number,
+  an unparsable command or malformed image name, an image that is not allowed, or a
+  `setup_command` while the install phase is disabled; the last two have a plain-text `detail`
+  that says what to change).
 
 ---
 
@@ -86,6 +102,8 @@ Retrieve full details of a solve run, including diagnosis, plan, diff, and test 
     "diff_patch": "--- a/src/utils.py\n+++ b/src/utils.py\n...",
     "test_passed": true,
     "test_output": "12 passed in 0.42s",
+    "sandbox_image": null,
+    "setup_command": null,
     "retry_count": 0,
     "max_retries": 3,
     "branch_name": null,
@@ -174,6 +192,8 @@ class AgentState(TypedDict):
     issue_number: int
     workspace_path: str
     test_command: str
+    sandbox_image: str
+    setup_command: str
     max_retries: int
     retry_count: int
 

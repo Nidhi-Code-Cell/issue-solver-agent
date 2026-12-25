@@ -78,3 +78,17 @@ pytest -m docker tests/sandbox/test_sandbox_smoke.py
 
 The unit tests in `tests/unit/test_sandbox_runner.py` mock `docker.from_env()` and assert that
 every `SECURITY.md` flag is passed and that the container is always removed.
+
+### Dependency install phase tests (TASK-017)
+
+- **Unit / integration (no Docker, run in CI):** `tests/unit/test_sandbox_setup.py` (every container flag of
+  the install and test containers, the image allowlist, the user choice), `tests/unit/test_workspace_install_artifacts.py`
+  (real git: install leftovers stay out of the diff, file list and pushed commit; names with `*`, `[`, `#`),
+  `tests/unit/test_agent_setup.py` (the node and its routing), `tests/integration/test_api_sandbox_options.py`
+  (`422` at submit time, values stored and shown), install tests in `tests/integration/test_graph_hitl.py`
+  (runs once, survives a retry, never reaches the PR) and migration `0002` in `tests/integration/test_migrations.py`.
+- **Live Docker checks (local):** `pytest -m docker tests/sandbox/test_sandbox_setup_live.py` needs Docker and the
+  sandbox image. It checks the real containers: the install has a network interface and the tests only `lo`, `.git`
+  is hidden, no root, no capabilities, no host secrets, the install timeout.
+- **Mutation check:** deliberately weakening each security-relevant line (network mode, mounts, `.git` mask,
+  allowlist, escaping, routing) must make at least one test fail.

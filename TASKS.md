@@ -226,3 +226,28 @@ This document breaks down the **GitHub Issue Solver AI Agent** into small, indep
   - Approving a non-paused run returns `409 Conflict`.
 - **Tests Required:** `tests/integration/test_api_approval.py`
 - **Definition of Done:** End-to-end API flow (submit -> pause -> approve -> PR) passes with mocked external services.
+
+---
+
+## Phase 7: Real-World Repositories
+
+### `TASK-017`: Per-Run Sandbox Image & Dependency Setup Phase
+- **Objective:** Let a run verify its fix in a repository that needs third-party dependencies or a language runtime other than Python (for example Node.js), without weakening the test sandbox.
+- **Problem:** The sandbox image holds only Python and pytest, and tests run with no network. Any repository whose tests import an installed package (`requests`, `lodash`, ...) fails with "module not found" before it reaches the bug, so the agent wrongly concludes its patch is bad.
+- **What to Implement:**
+  - New optional request fields `sandbox_image` and `setup_command` (stored on `solve_runs`, passed through `AgentState`). `sandbox_image` must be the built-in image or listed in the new `ALLOWED_SANDBOX_IMAGES` setting; it is never pulled (a missing image gives a clear "docker pull" message).
+  - `DockerSandboxRunner.run_setup(...)`: a separate **install container** that runs `setup_command` once with network access, using the same hardening as the test container (non-root, read-only root fs, `cap_drop=ALL`, `no-new-privileges`, memory/CPU/pids limits, timeout, force-removed) except: the workspace is mounted writable, `.git` is masked with an empty tmpfs so install code cannot modify it, and no secrets are passed. `run_tests` accepts the same image and is otherwise unchanged (still `network_mode="none"`, read-only workspace).
+  - New graph node `setup_sandbox` after `diagnose_and_plan`, only when a `setup_command` exists. It runs once per run (not on every retry), reverts changes to tracked files, and hides everything the install created from git (`.git/info/exclude`) so `node_modules`/`.deps` never reach the diff, the file list, `git clean`, or the pull request.
+  - The install phase is **off by default**: `SANDBOX_SETUP_ENABLED=false`. A request with `setup_command` while it is off is rejected with `422` and a message saying how to enable it. New settings: `SANDBOX_SETUP_ENABLED`, `SANDBOX_SETUP_TIMEOUT_SECONDS`, `SANDBOX_SETUP_MEM_LIMIT`, `ALLOWED_SANDBOX_IMAGES`.
+  - Alembic migration `0002` adding the two nullable columns; docs (`SECURITY.md` documents the one deliberate network exception, `API_CONTRACTS.md`, `DATABASE_DESIGN.md`, `ARCHITECTURE.md`, `TESTING.md`, `README.md`).
+- **Out of scope (follow-up tasks):** JUnit/Jest result parsers (non-pytest failures are passed to the model as truncated raw output), JVM builds (Maven/Gradle write `target/`/`build/` during tests, which conflicts with the read-only test mount), private service containers such as a database, a package-registry-only network proxy, and install caching.
+- **Expected Files:** `src/issue_solver/sandbox/runner.py`, `src/issue_solver/agent/nodes/setup.py`, `src/issue_solver/agent/graph.py`, `src/issue_solver/agent/state.py`, `src/issue_solver/github/workspace.py`, `src/issue_solver/core/config.py`, `src/issue_solver/db/models.py`, `src/issue_solver/db/repository.py`, `src/issue_solver/api/schemas.py`, `src/issue_solver/api/routes/runs.py`, `src/issue_solver/api/executor.py`, `alembic/versions/0002_sandbox_setup.py`
+- **Dependencies:** `TASK-010`, `TASK-013`, `TASK-016`
+- **Acceptance Criteria:**
+  - Existing behaviour is unchanged when neither new field is sent.
+  - The install container has network and a writable workspace but a masked `.git`, no secrets, and all other hardening flags; the test container still has `network_mode="none"` and a read-only workspace.
+  - Files created by the install are excluded from `get_diff`, `list_files`, `git clean` and the pushed commit; tracked files the install modified are reverted.
+  - A disallowed image, a disabled setup phase, an invalid command, or a failing install gives a clear error (`422` at submit time, or a `failed` run with the install output tail).
+  - Setup runs once per run, not once per retry.
+- **Tests Required:** new `tests/unit/test_sandbox_setup.py` (runner, image allowlist, settings), `tests/unit/test_workspace_install_artifacts.py`, `tests/unit/test_agent_setup.py`, `tests/integration/test_api_sandbox_options.py`, graph tests appended to `tests/integration/test_graph_hitl.py`, migration tests appended to `tests/integration/test_migrations.py`, request/detail tests in `tests/unit/test_api_schemas.py`; contract-parity tests updated; and a `docker`-marked `tests/sandbox/test_sandbox_setup_live.py`.
+- **Definition of Done:** All gates pass, a live run installs a real dependency and verifies a fix in the sandbox, and `SECURITY.md` describes the install-phase exception and its limits.

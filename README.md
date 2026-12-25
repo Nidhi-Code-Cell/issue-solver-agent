@@ -95,6 +95,31 @@ An AI-powered **GitHub Issue Solver Agent** built with **Python**, **LangGraph**
 > **No authentication.** The MVP is single-operator and local-first, so keep the server bound to
 > `127.0.0.1`. Do not expose it to a network.
 
+### Repositories that need dependencies or another language
+
+The default sandbox has only Python and pytest, and tests run with no network. For a repository
+whose tests import installed packages, a run can name an image and a one-time install command:
+
+1. Read `SECURITY.md` section 1a, then opt in by adding to `.env` (and restarting the server):
+   ```
+   SANDBOX_SETUP_ENABLED=true
+   ALLOWED_SANDBOX_IMAGES=node:20-slim
+   ```
+2. Pull the image yourself (it is never pulled for you): `docker pull node:20-slim`
+3. Submit the run with the extra fields:
+   ```json
+   {"repo_url": "https://github.com/owner/node-repo", "issue_number": 7,
+    "sandbox_image": "node:20-slim", "setup_command": "npm ci", "test_command": "npm test"}
+   ```
+   For extra Python packages use the default image and install into the repository folder:
+   `"setup_command": "pip install --target .deps -r requirements.txt"`,
+   `"test_command": "env PYTHONPATH=.deps pytest"`.
+
+The install runs once, in a separate container that has network access; the tests still run with
+none. Anything the install creates is kept out of the diff and the pull request. Not supported
+yet: Maven/Gradle builds, JUnit/Jest result summaries (the model sees the raw test output), and
+tests that need a database or other service.
+
 ---
 
 ## Safety Guarantee

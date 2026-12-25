@@ -48,6 +48,14 @@ class Settings(BaseSettings):
     sandbox_cpu_nano: int = Field(default=1_000_000_000, gt=0)
     sandbox_pids_limit: int = Field(default=64, gt=0)
 
+    # Optional install phase (TASK-017). It is the one place untrusted code gets network access,
+    # so it is off unless an operator turns it on. Test runs never get network.
+    sandbox_setup_enabled: bool = False
+    sandbox_setup_timeout_seconds: int = Field(default=600, gt=0, le=3600)
+    sandbox_setup_mem_limit: str = "1g"
+    # Comma-separated extra images a run may choose (the default image is always allowed).
+    allowed_sandbox_images: str = ""
+
     # Agent defaults
     max_retries: int = Field(default=3, ge=1, le=10)
     workspace_root: Path = Path("./workspaces")
@@ -67,6 +75,12 @@ class Settings(BaseSettings):
         if isinstance(value, str) and not value.strip():
             return None
         return value
+
+    @property
+    def allowed_images(self) -> frozenset[str]:
+        """Every image a run may use: the built-in one plus the configured extras."""
+        extras = (name.strip() for name in self.allowed_sandbox_images.split(","))
+        return frozenset({self.sandbox_image, *(name for name in extras if name)})
 
     @field_validator("log_level", mode="before")
     @classmethod

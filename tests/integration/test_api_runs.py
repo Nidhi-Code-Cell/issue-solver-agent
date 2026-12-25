@@ -34,8 +34,9 @@ from node_support import (
 
 DETAIL_KEYS = [
     "run_id", "repo_url", "issue_number", "issue_title", "status", "root_cause",
-    "implementation_plan", "diff_patch", "test_passed", "test_output", "retry_count",
-    "max_retries", "branch_name", "pr_url", "error_message", "created_at", "updated_at",
+    "implementation_plan", "diff_patch", "test_passed", "test_output", "sandbox_image",
+    "setup_command", "retry_count", "max_retries", "branch_name", "pr_url", "error_message",
+    "created_at", "updated_at",
 ]  # fmt: skip
 SUMMARY_KEYS = [
     "run_id", "repo_url", "issue_number", "status", "retry_count", "pr_url",
