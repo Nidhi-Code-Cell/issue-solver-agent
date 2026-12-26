@@ -251,3 +251,59 @@ This document breaks down the **GitHub Issue Solver AI Agent** into small, indep
   - Setup runs once per run, not once per retry.
 - **Tests Required:** new `tests/unit/test_sandbox_setup.py` (runner, image allowlist, settings), `tests/unit/test_workspace_install_artifacts.py`, `tests/unit/test_agent_setup.py`, `tests/integration/test_api_sandbox_options.py`, graph tests appended to `tests/integration/test_graph_hitl.py`, migration tests appended to `tests/integration/test_migrations.py`, request/detail tests in `tests/unit/test_api_schemas.py`; contract-parity tests updated; and a `docker`-marked `tests/sandbox/test_sandbox_setup_live.py`.
 - **Definition of Done:** All gates pass, a live run installs a real dependency and verifies a fix in the sandbox, and `SECURITY.md` describes the install-phase exception and its limits.
+
+---
+
+## Phase 8: Web UI & Multi-User Deployment
+
+The UI is a separate single-page app in `web/` (React + Vite + TypeScript + Tailwind) that talks to
+the existing API. It is built local-first (no login) in TASK-018 to TASK-020, so each screen can be
+used and reviewed immediately. Sharing it with other people needs login, per-user data and a hardened
+deployment, which come last (TASK-021 to TASK-023) because they change who owns a run and where it
+executes.
+
+### `TASK-018`: Web UI Scaffold, CORS & Home Screen (Submit + Run History)
+- **Objective:** A browser UI where a user submits an issue and sees every run with a clear status.
+- **What to Implement:**
+  - Backend: `CORS_ALLOWED_ORIGINS` setting (comma-separated, `*` refused) wired to FastAPI `CORSMiddleware` (GET/POST, `Content-Type` only, no credentials yet); `issue_title` added to `GET /api/v1/runs` items.
+  - `web/`: Vite + React + TypeScript (strict) + Tailwind, `react-router-dom`, typed API client (`VITE_API_BASE_URL`), friendly handling of `422`/`404`/`409`/network errors.
+  - Home screen: submit card (repo URL, issue #, collapsible "Advanced": test command, max retries, sandbox image, setup command) with client-side validation that mirrors the server; run history list with colour-coded status pills (Running / Needs approval / PR opened / Failed / Rejected / Cancelled) that refreshes itself; a basic run page that history rows open (filled out in TASK-019/020).
+  - CI job for `web/` (install, lint, typecheck, test, build); docs.
+- **Expected Files:** `web/**`, `src/issue_solver/core/config.py`, `src/issue_solver/api/main.py`, `src/issue_solver/api/schemas.py`, `.github/workflows/ci.yml`
+- **Dependencies:** `TASK-016`, `TASK-017`
+- **Acceptance Criteria:**
+  - A browser on `http://localhost:5173` can submit a run and see it in the history without CORS errors; an origin not in `CORS_ALLOWED_ORIGINS` is refused.
+  - Status pills map every API status; the list refreshes while any run is active.
+  - Invalid input is explained next to the field; server errors are shown in plain words; an unreachable API shows a clear banner.
+- **Tests Required:** Python: CORS preflight (allowed and refused origin), settings parsing, `issue_title` in the list contract. Web (Vitest + Testing Library): status mapping, validation, request body, history rendering, error handling.
+- **Definition of Done:** All Python and web gates pass in CI and the screen works against a real running API.
+
+### `TASK-019`: Live Run Workspace Screen (Progress + AI Reasoning)
+- **Objective:** Show what the agent is doing while it works.
+- **What to Implement:** `/runs/:id` page that polls `GET /runs/{id}` and `/events`; a step timeline (done / running / failed / skipped, retry attempt "n of max"); Markdown cards for root cause and implementation plan; failure and cancelled banners with the error message; a Cancel button for queued/running runs.
+- **Dependencies:** `TASK-018`
+- **Acceptance Criteria:** Timeline matches the event log for runs with retries, install phase, failure and cancel; polling stops at a final status.
+- **Tests Required:** Web component tests with recorded event sequences.
+
+### `TASK-020`: Approval & Pull Request Screen
+- **Objective:** Let a person review a patch and decide.
+- **What to Implement:** unified-diff viewer (added/removed lines, file headers, line numbers); test panel with Passed/Failed badge and expandable log; sticky decision bar (optional comment, Approve & Open PR, Reject) with confirmation and double-click protection; result banner with a "View Pull Request on GitHub" link; correct handling of `409` (already decided/cancelled).
+- **Dependencies:** `TASK-019`
+- **Acceptance Criteria:** A run in `awaiting_approval` can be approved or rejected from the UI; the diff of a multi-file patch renders correctly; approve never fires twice.
+- **Tests Required:** Web tests for the diff parser/viewer and the decision flow.
+
+### `TASK-021`: GitHub Sign-In & Per-User Runs (backend)
+- **Objective:** Users act with their own GitHub account instead of the operator's personal token.
+- **What to Implement:** GitHub OAuth (authorization-code flow, `state` check), `users` table, server-side sessions in an `HttpOnly`, `Secure`, `SameSite=Lax` cookie, the user's GitHub token stored **encrypted** (Fernet key from settings), `solve_runs.user_id`, every run endpoint scoped to the signed-in user (other users' runs return `404`), runs clone/push/open the PR with the user's token, CSRF defence for cookie-authenticated POSTs, CORS with credentials for named origins only, `/auth/login`, `/auth/callback`, `/auth/logout`, `/auth/me`. Local single-user mode stays available behind a setting.
+- **Dependencies:** `TASK-018`
+- **Needs from the operator:** a GitHub OAuth App (client id and secret) created in GitHub settings.
+
+### `TASK-022`: Login UI, PostgreSQL & Docker Compose
+- **Objective:** One command starts the whole product for several users.
+- **What to Implement:** login screen and user menu in `web/`; `Dockerfile` for the API and for the web build (static server); `docker-compose.yml` (api, web, PostgreSQL, volumes), migrations applied on start, health checks, `.env` template for deployment; deployment guide.
+- **Dependencies:** `TASK-021`
+
+### `TASK-023`: Hardening Before Public Exposure
+- **Objective:** Make it safe enough to put on the internet.
+- **What to Implement:** per-user rate limits and concurrent-run quotas, a user allowlist option, request size limits, security headers, install phase kept off unless explicitly enabled per deployment, a documented answer to "the API needs the Docker socket" (separate sandbox host or rootless/gVisor runner), audit log of approvals.
+- **Dependencies:** `TASK-022`

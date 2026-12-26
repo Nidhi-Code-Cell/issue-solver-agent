@@ -201,9 +201,10 @@ def test_run_summary_has_exactly_the_documented_fields() -> None:
     payload = json.loads(RunSummary.from_run(make_run(pr_url="https://x/pull/9")).model_dump_json())
 
     assert list(payload) == [
-        "run_id", "repo_url", "issue_number", "status", "retry_count", "pr_url",
-        "created_at", "updated_at",
+        "run_id", "repo_url", "issue_number", "issue_title", "status", "retry_count",
+        "pr_url", "created_at", "updated_at",
     ]  # fmt: skip
+    assert payload["issue_title"] == "Fix pagination"
     assert payload["pr_url"] == "https://x/pull/9"
     assert payload["updated_at"] == "2026-12-17T15:32:10Z"
 

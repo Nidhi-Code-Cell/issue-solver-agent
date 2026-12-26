@@ -25,3 +25,8 @@ data/
 # Temporary workspaces
 workspaces/
 /tmp/
+
+# Web UI
+web/node_modules/
+web/dist/
+web/.vite/

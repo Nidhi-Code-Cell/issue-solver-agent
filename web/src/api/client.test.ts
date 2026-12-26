@@ -1,0 +1,140 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError, apiBaseUrl, createRun, getRun, listRuns } from "./client";
+
+function respond(status: number, body: unknown): Response {
+  return new Response(typeof body === "string" ? body : JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+let fetchMock: ReturnType<typeof vi.fn>;
+
+beforeEach(() => {
+  fetchMock = vi.fn();
+  vi.stubGlobal("fetch", fetchMock);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+async function failure(promise: Promise<unknown>): Promise<ApiError> {
+  try {
+    await promise;
+  } catch (error) {
+    expect(error).toBeInstanceOf(ApiError);
+    return error as ApiError;
+  }
+  throw new Error("expected the call to fail");
+}
+
+describe("apiBaseUrl", () => {
+  it("defaults to the local API", () => {
+    vi.stubEnv("VITE_API_BASE_URL", "");
+    expect(apiBaseUrl()).toBe("http://127.0.0.1:8000");
+  });
+
+  it("uses the configured address and drops trailing slashes", () => {
+    vi.stubEnv("VITE_API_BASE_URL", "https://agent.example.com//");
+    expect(apiBaseUrl()).toBe("https://agent.example.com");
+  });
+});
+
+describe("requests", () => {
+  it("lists runs with a limit and offset", async () => {
+    fetchMock.mockResolvedValue(respond(200, { items: [], total: 0 }));
+    await listRuns({ limit: 10, offset: 20 });
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe("http://127.0.0.1:8000/api/v1/runs?limit=10&offset=20");
+  });
+
+  it("posts the run as JSON", async () => {
+    fetchMock.mockResolvedValue(respond(202, { run_id: "r1", status: "queued" }));
+    const created = await createRun({ repo_url: "https://github.com/a/b", issue_number: 3 });
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("http://127.0.0.1:8000/api/v1/runs");
+    expect(init.method).toBe("POST");
+    expect(new Headers(init.headers).get("Content-Type")).toBe("application/json");
+    expect(JSON.parse(init.body as string)).toEqual({ repo_url: "https://github.com/a/b", issue_number: 3 });
+    expect(created.run_id).toBe("r1");
+  });
+
+  it("encodes the run id in the address", async () => {
+    fetchMock.mockResolvedValue(respond(200, {}));
+    await getRun("a/b c");
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain("/api/v1/runs/a%2Fb%20c");
+  });
+});
+
+describe("errors", () => {
+  it("reports a server that cannot be reached", async () => {
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    const error = await failure(listRuns());
+    expect(error.kind).toBe("network");
+    expect(error.message).toContain("http://127.0.0.1:8000");
+  });
+
+  it("lets an aborted request through untouched (not an API failure)", async () => {
+    fetchMock.mockRejectedValue(new DOMException("aborted", "AbortError"));
+    await expect(listRuns()).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("maps validation errors to the form fields and strips pydantic's prefix", async () => {
+    fetchMock.mockResolvedValue(
+      respond(422, {
+        detail: [
+          { loc: ["body", "repo_url"], msg: "Value error, Invalid repository URL" },
+          { loc: ["body", "issue_number"], msg: "Input should be greater than 0" },
+        ],
+      }),
+    );
+    const error = await failure(createRun({ repo_url: "x", issue_number: 0 }));
+    expect(error.kind).toBe("validation");
+    expect(error.status).toBe(422);
+    expect(error.fieldErrors).toEqual({
+      repo_url: "Invalid repository URL",
+      issue_number: "Input should be greater than 0",
+    });
+    expect(error.message).toContain("repo_url: Invalid repository URL");
+  });
+
+  it("keeps the first message when a field has several", async () => {
+    fetchMock.mockResolvedValue(
+      respond(422, { detail: [{ loc: ["body", "x"], msg: "first" }, { loc: ["body", "x"], msg: "second" }] }),
+    );
+    expect((await failure(listRuns())).fieldErrors).toEqual({ x: "first" });
+  });
+
+  it("shows the server's sentence for a plain-text 422 (for example setup is disabled)", async () => {
+    fetchMock.mockResolvedValue(respond(422, { detail: "setup_command is disabled on this server." }));
+    const error = await failure(createRun({ repo_url: "x", issue_number: 1 }));
+    expect(error.message).toBe("setup_command is disabled on this server.");
+    expect(error.fieldErrors).toEqual({});
+  });
+
+  it("survives a 422 with an empty or odd detail", async () => {
+    fetchMock.mockResolvedValue(respond(422, { detail: [] }));
+    expect((await failure(listRuns())).message).toMatch(/rejected the request/);
+    fetchMock.mockResolvedValue(respond(422, {}));
+    expect((await failure(listRuns())).kind).toBe("validation");
+  });
+
+  it("maps 404 and 409 to their own kinds with the server's words", async () => {
+    fetchMock.mockResolvedValue(respond(404, { detail: "Run not found: x" }));
+    const missing = await failure(getRun("x"));
+    expect([missing.kind, missing.message]).toEqual(["not_found", "Run not found: x"]);
+
+    fetchMock.mockResolvedValue(respond(409, { detail: "Run is 'completed'" }));
+    const conflict = await failure(getRun("x"));
+    expect([conflict.kind, conflict.status]).toEqual(["conflict", 409]);
+  });
+
+  it("gives a calm message for a 500 that is not JSON", async () => {
+    fetchMock.mockResolvedValue(new Response("<html>Internal Server Error</html>", { status: 500 }));
+    const error = await failure(listRuns());
+    expect(error.kind).toBe("server");
+    expect(error.message).toContain("500");
+    expect(error.message).not.toContain("<html>");
+  });
+});
