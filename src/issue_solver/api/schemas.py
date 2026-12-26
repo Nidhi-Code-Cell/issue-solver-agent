@@ -159,6 +159,7 @@ class RunSummary(BaseModel):
     run_id: str
     repo_url: str
     issue_number: int
+    issue_title: str | None
     status: str
     retry_count: int
     pr_url: str | None
@@ -171,6 +172,7 @@ class RunSummary(BaseModel):
             run_id=run.id,
             repo_url=run.repo_url,
             issue_number=run.issue_number,
+            issue_title=run.issue_title,
             status=run.status,
             retry_count=run.retry_count,
             pr_url=run.pr_url,

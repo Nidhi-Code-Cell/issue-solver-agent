@@ -52,6 +52,14 @@
 
 ---
 
+### Web UI (`web/`)
+
+A single-page app (React + Vite + TypeScript + Tailwind) outside the Python package. It only uses the
+public API (`API_CONTRACTS.md`), runs on its own origin, and is allowed through CORS by the
+`CORS_ALLOWED_ORIGINS` setting. It holds no secrets and no business logic: the API decides what is valid,
+and the UI repeats the cheap checks only to point at the field early. It polls (every 4 s while a run is
+working, 15 s otherwise, nothing while the tab is hidden) instead of keeping a socket open.
+
 ## 4. LangGraph Workflow State Machine
 
 ```text

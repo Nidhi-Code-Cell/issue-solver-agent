@@ -74,6 +74,7 @@ List solve runs with optional status filter and pagination.
         "run_id": "550e8400-e29b-41d4-a716-446655440000",
         "repo_url": "https://github.com/owner/repo",
         "issue_number": 42,
+        "issue_title": "Fix off-by-one error in pagination",
         "status": "awaiting_approval",
         "retry_count": 1,
         "pr_url": null,

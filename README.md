@@ -122,6 +122,31 @@ tests that need a database or other service.
 
 ---
 
+## Web UI
+
+A browser front end lives in `web/` (React, TypeScript, Tailwind). It talks to the API above, so start
+the API first.
+
+1. Install Node.js 22.22 or newer (24 is what CI uses): <https://nodejs.org>
+2. In a second terminal:
+   ```bash
+   cd web
+   npm install
+   npm run dev
+   ```
+3. Open <http://localhost:5173>. Enter a repository and issue number, press **Solve Issue**, and
+   follow the run from the history list.
+
+The API allows the browser origins listed in `CORS_ALLOWED_ORIGINS` (default: the dev server above).
+If the UI runs somewhere else, add its origin to `.env` and restart the API. To point the UI at an API on
+another address, create `web/.env.local` with `VITE_API_BASE_URL=http://host:8000`.
+
+Checks for the UI: `npm run lint`, `npm run typecheck`, `npm test`, `npm run build` (all run in CI).
+Reviewing and approving a patch from the UI arrives in a later task; until then use the API page at
+<http://127.0.0.1:8000/docs>.
+
+---
+
 ## Safety Guarantee
 
 > **Human-in-the-Loop Enforcement:** The agent is strictly prohibited from merging Pull Requests, pushing directly to `main`, or bypassing branch protection rules. Every PR requires human review and passing GitHub Actions CI checks.

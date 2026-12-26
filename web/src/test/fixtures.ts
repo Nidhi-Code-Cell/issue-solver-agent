@@ -1,0 +1,46 @@
+import type { RunDetail, RunSummary } from "../api/types";
+
+export function makeSummary(overrides: Partial<RunSummary> = {}): RunSummary {
+  return {
+    run_id: "11111111-1111-1111-1111-111111111111",
+    repo_url: "https://github.com/octocat/hello",
+    issue_number: 42,
+    issue_title: "Fix off-by-one error in pagination",
+    status: "running",
+    retry_count: 0,
+    pr_url: null,
+    created_at: "2026-12-26T10:00:00Z",
+    updated_at: "2026-12-26T10:05:00Z",
+    ...overrides,
+  };
+}
+
+export function makeDetail(overrides: Partial<RunDetail> = {}): RunDetail {
+  return {
+    run_id: "11111111-1111-1111-1111-111111111111",
+    repo_url: "https://github.com/octocat/hello",
+    issue_number: 42,
+    issue_title: "Fix off-by-one error in pagination",
+    status: "running",
+    root_cause: null,
+    implementation_plan: null,
+    diff_patch: null,
+    test_passed: null,
+    test_output: null,
+    sandbox_image: null,
+    setup_command: null,
+    retry_count: 0,
+    max_retries: 3,
+    branch_name: null,
+    pr_url: null,
+    error_message: null,
+    created_at: "2026-12-26T10:00:00Z",
+    updated_at: "2026-12-26T10:05:00Z",
+    ...overrides,
+  };
+}
+
+/** A JSON Response for mocking ``fetch``. */
+export function jsonResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+}

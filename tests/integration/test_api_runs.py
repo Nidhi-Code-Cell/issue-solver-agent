@@ -39,7 +39,7 @@ DETAIL_KEYS = [
     "created_at", "updated_at",
 ]  # fmt: skip
 SUMMARY_KEYS = [
-    "run_id", "repo_url", "issue_number", "status", "retry_count", "pr_url",
+    "run_id", "repo_url", "issue_number", "issue_title", "status", "retry_count", "pr_url",
     "created_at", "updated_at",
 ]  # fmt: skip
 
@@ -575,3 +575,22 @@ def test_swagger_ui_is_served_for_manual_use(make_api: Any) -> None:
 
     assert response.status_code == 200
     assert "swagger" in response.text.lower()
+
+
+def test_the_list_shows_each_issue_title_for_the_history_screen(make_api: Any) -> None:
+    api = make_api()
+    api.submit()
+
+    item = api.client.get("/api/v1/runs").json()["items"][0]
+
+    assert item["issue_title"] == "paginate() drops the last item"
+
+
+def test_a_run_whose_issue_was_not_fetched_has_a_null_title_in_the_list(make_api: Any) -> None:
+    api = make_api(llm=None)
+    repository = api.repository()
+    repository.create_run(REPO, 7)
+
+    titles = [i["issue_title"] for i in api.client.get("/api/v1/runs").json()["items"]]
+
+    assert None in titles

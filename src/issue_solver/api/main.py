@@ -14,6 +14,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from sqlalchemy import Engine
@@ -108,6 +109,15 @@ def create_app(
         description=DESCRIPTION,
         lifespan=lifespan,
     )
+
+    origins = (settings or get_settings()).cors_origins
+    if origins:  # the web UI runs on another origin than the API, so the browser asks first
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=origins,
+            allow_methods=["GET", "POST"],
+            allow_headers=["Content-Type"],
+        )
 
     @app.exception_handler(RunNotFoundError)
     async def run_not_found(_request: Request, exc: RunNotFoundError) -> JSONResponse:
