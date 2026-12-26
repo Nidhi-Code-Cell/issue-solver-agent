@@ -143,9 +143,13 @@ The API allows the browser origins listed in `CORS_ALLOWED_ORIGINS` (default: th
 If the UI runs somewhere else, add its origin to `.env` and restart the API. To point the UI at an API on
 another address, create `web/.env.local` with `VITE_API_BASE_URL=http://host:8000`.
 
+When the tests pass, the run page shows the change as a colour diff (like GitHub's "Files changed"), the
+Docker test result with its full log, and a **Your decision** box at the bottom. Enter your name, add an
+optional comment, then **Approve & open PR** (pushes a `fix/issue-N-...` branch and opens a pull request) or
+**Reject** (pushes nothing). Both ask you to confirm first. The pull request is never merged for you: do that
+on GitHub.
+
 Checks for the UI: `npm run lint`, `npm run typecheck`, `npm test`, `npm run build` (all run in CI).
-Reviewing and approving a patch from the UI arrives in a later task; until then use the API page at
-<http://127.0.0.1:8000/docs>.
 
 ---
 

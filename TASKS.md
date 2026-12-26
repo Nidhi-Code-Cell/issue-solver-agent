@@ -291,10 +291,18 @@ executes.
 
 ### `TASK-020`: Approval & Pull Request Screen
 - **Objective:** Let a person review a patch and decide.
-- **What to Implement:** unified-diff viewer (added/removed lines, file headers, line numbers); test panel with Passed/Failed badge and expandable log; sticky decision bar (optional comment, Approve & Open PR, Reject) with confirmation and double-click protection; result banner with a "View Pull Request on GitHub" link; correct handling of `409` (already decided/cancelled).
+- **What to Implement:**
+  - A unified-diff viewer in the style of GitHub's "Files changed": per-file blocks with added/removed/renamed/binary handling, old and new line numbers, a `+`/`−` sign and a screen-reader label on every changed row (colour is never the only signal), and folding of very large files. The parser uses each hunk's line counts, because a removed line such as `-- comment` reads exactly like a `--- file` header.
+  - A test panel: Passed/Failed badge, the one-line summary, the image and setup command used, and the full log folded away.
+  - A decision box that sits after the diff and the tests: reviewer name (remembered between runs), optional comment, **Approve & open PR** and **Reject**, each behind a confirmation that states what will happen (the branch that will be pushed; that nothing is merged). Limits mirror the API (name 1 to 128, comment up to 2000).
+  - Honest handling of the slow approve call: a progress message while the branch is pushed and the PR opened; a second click in the same instant is ignored; after a lost connection or server error the page says the decision may still have gone through and re-checks the run; `409` shows the server's reason and the real state.
+  - A result banner with the pull request link, the pushed branch and a reminder that the agent never merges; a failed approval says whether a branch was already pushed.
 - **Dependencies:** `TASK-019`
-- **Acceptance Criteria:** A run in `awaiting_approval` can be approved or rejected from the UI; the diff of a multi-file patch renders correctly; approve never fires twice.
-- **Tests Required:** Web tests for the diff parser/viewer and the decision flow.
+- **Acceptance Criteria:**
+  - A run in `awaiting_approval` can be approved or rejected from the UI, and nothing is pushed before the confirmation.
+  - A multi-file diff, a new, deleted, renamed and binary file, and a hunk containing `-- ` lines render correctly.
+  - Approve and reject can never be sent twice, and the decision box is shown only while a run waits.
+- **Tests Required:** Web tests for the diff parser, the diff viewer, the test panel, the reviewer rules, the approve client call and the full decision flow in the page.
 
 ### `TASK-021`: GitHub Sign-In & Per-User Runs (backend)
 - **Objective:** Users act with their own GitHub account instead of the operator's personal token.

@@ -85,3 +85,20 @@ export interface CancelResult {
   run_id: string;
   status: string;
 }
+
+/** A person's decision about a patch. */
+export interface Decision {
+  approved: boolean;
+  reviewer: string;
+  comment?: string;
+}
+
+/** The outcome of a decision: ``status`` says whether a pull request was opened. */
+export interface DecisionResult {
+  run_id: string;
+  /** completed (pull request opened), rejected, failed or cancelled. */
+  status: string;
+  branch_name: string | null;
+  pr_url: string | null;
+  error_message: string | null;
+}

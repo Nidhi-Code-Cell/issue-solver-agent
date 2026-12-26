@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, apiBaseUrl, cancelRun, createRun, getEvents, getRun, listRuns } from "./client";
+import { ApiError, apiBaseUrl, cancelRun, createRun, decideRun, getEvents, getRun, listRuns } from "./client";
 
 function respond(status: number, body: unknown): Response {
   return new Response(typeof body === "string" ? body : JSON.stringify(body), {
@@ -162,5 +162,61 @@ describe("errors", () => {
     expect(error.kind).toBe("server");
     expect(error.message).toContain("500");
     expect(error.message).not.toContain("<html>");
+  });
+});
+
+describe("decideRun", () => {
+  const result = {
+    run_id: "r1",
+    status: "completed",
+    branch_name: "fix/issue-42-r1",
+    pr_url: "https://github.com/o/r/pull/9",
+    error_message: null,
+  };
+
+  it("posts the decision as JSON to the approve address of that run", async () => {
+    fetchMock.mockResolvedValue(respond(200, result));
+    const answer = await decideRun("r/1", { approved: true, reviewer: "alice", comment: "ok" });
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("http://127.0.0.1:8000/api/v1/runs/r%2F1/approve");
+    expect(init.method).toBe("POST");
+    expect(new Headers(init.headers).get("Content-Type")).toBe("application/json");
+    expect(JSON.parse(init.body as string)).toEqual({ approved: true, reviewer: "alice", comment: "ok" });
+    expect(answer.pr_url).toBe("https://github.com/o/r/pull/9");
+  });
+
+  it("sends a rejection as a real boolean false", async () => {
+    fetchMock.mockResolvedValue(respond(200, { ...result, status: "rejected", pr_url: null }));
+    await decideRun("r1", { approved: false, reviewer: "bob" });
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(init.body as string)).toEqual({ approved: false, reviewer: "bob" });
+  });
+
+  it("returns a failed outcome as an answer, not an error (the decision itself was accepted)", async () => {
+    fetchMock.mockResolvedValue(respond(200, { ...result, status: "failed", error_message: "create_pr failed" }));
+    const answer = await decideRun("r1", { approved: true, reviewer: "alice" });
+    expect(answer.status).toBe("failed");
+    expect(answer.error_message).toBe("create_pr failed");
+  });
+
+  it("reports a run that was already decided as a conflict", async () => {
+    fetchMock.mockResolvedValue(respond(409, { detail: "Run is 'completed', not awaiting approval" }));
+    const error = await failure(decideRun("r1", { approved: true, reviewer: "alice" }));
+    expect([error.kind, error.status]).toEqual(["conflict", 409]);
+    expect(error.message).toContain("not awaiting approval");
+  });
+
+  it("maps a refused name to the reviewer field", async () => {
+    fetchMock.mockResolvedValue(
+      respond(422, { detail: [{ loc: ["body", "reviewer"], msg: "String should have at least 1 character" }] }),
+    );
+    const error = await failure(decideRun("r1", { approved: true, reviewer: "" }));
+    expect(error.fieldErrors).toEqual({ reviewer: "String should have at least 1 character" });
+  });
+
+  it("reports a lost connection as a network error", async () => {
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    expect((await failure(decideRun("r1", { approved: true, reviewer: "alice" }))).kind).toBe("network");
   });
 });

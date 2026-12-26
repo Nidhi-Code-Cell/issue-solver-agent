@@ -1,29 +1,19 @@
 import { useMemo } from "react";
 import { Link, useParams } from "react-router-dom";
-import { apiBaseUrl } from "../api/client";
 import type { RunDetail } from "../api/types";
 import { CancelButton } from "../components/CancelButton";
+import { DecisionBar } from "../components/DecisionBar";
+import { DiffViewer } from "../components/DiffViewer";
 import { ErrorBanner } from "../components/ErrorBanner";
 import { ReasoningPanel } from "../components/ReasoningPanel";
 import { StatusPill } from "../components/StatusPill";
+import { TestPanel } from "../components/TestPanel";
 import { Timeline } from "../components/Timeline";
 import { useRun } from "../hooks/useRun";
 import { explainFailure } from "../lib/failureHints";
 import { isWorking } from "../lib/status";
 import { buildTimeline, currentStep } from "../lib/timeline";
 import { shortRepo } from "../lib/validation";
-
-function Section({ title, text }: { title: string; text: string | null }) {
-  if (!text) return null;
-  return (
-    <details className="rounded-lg border border-slate-200 bg-white p-4">
-      <summary className="cursor-pointer text-sm font-semibold">{title}</summary>
-      <pre className="mt-3 max-h-96 overflow-auto whitespace-pre-wrap break-words text-xs text-slate-800">
-        {text}
-      </pre>
-    </details>
-  );
-}
 
 function Notice({ tone, children }: { tone: "amber" | "slate"; children: React.ReactNode }) {
   const colours =
@@ -33,12 +23,45 @@ function Notice({ tone, children }: { tone: "amber" | "slate"; children: React.R
   return <p className={`rounded-lg border px-4 py-3 text-sm ${colours}`}>{children}</p>;
 }
 
+function PullRequestBanner({ run }: { run: RunDetail }) {
+  return (
+    <div role="status" className="rounded-xl border border-green-300 bg-green-50 p-5">
+      <p className="font-semibold text-green-900">The pull request is open.</p>
+      <p className="mt-1 text-sm text-green-900">
+        {run.branch_name ? (
+          <>
+            The fix was pushed to <code className="rounded bg-white px-1">{run.branch_name}</code>.{" "}
+          </>
+        ) : null}
+        Review it on GitHub and merge it yourself: the agent never merges.
+      </p>
+      {run.pr_url && (
+        <a
+          href={run.pr_url}
+          target="_blank"
+          rel="noreferrer noopener"
+          className="mt-3 inline-block rounded-md bg-green-600 px-4 py-2 text-sm font-semibold text-white hover:bg-green-700"
+        >
+          View Pull Request on GitHub →
+        </a>
+      )}
+    </div>
+  );
+}
+
 function Outcome({ run }: { run: RunDetail }) {
+  if (run.status === "completed") return <PullRequestBanner run={run} />;
   if (run.status === "failed") {
     const hint = explainFailure(run.error_message);
     return (
       <div className="space-y-2">
         <ErrorBanner message={run.error_message ?? "The run failed."} />
+        {run.branch_name && (
+          <Notice tone="amber">
+            The branch <code className="rounded bg-white px-1">{run.branch_name}</code> was already pushed to GitHub.
+            You can open a pull request from it by hand.
+          </Notice>
+        )}
         {hint && <Notice tone="slate">{hint}</Notice>}
       </div>
     );
@@ -52,24 +75,15 @@ function Outcome({ run }: { run: RunDetail }) {
   if (run.status === "awaiting_approval") {
     return (
       <Notice tone="amber">
-        The tests passed and the agent is waiting for you. Review the change below. Approving and
-        rejecting from this screen arrives in the next update; for now use{" "}
-        <a
-          className="font-medium underline"
-          href={`${apiBaseUrl()}/docs`}
-          target="_blank"
-          rel="noreferrer noopener"
-        >
-          the API page
-        </a>
-        .
+        The tests passed and the agent is waiting for you. Review the change below, then approve or reject it in the
+        box at the bottom of this page.
       </Notice>
     );
   }
   return null;
 }
 
-/** Follows one run: what the agent is doing now, what it has done, and what it concluded. */
+/** Follows one run: what the agent is doing now, what it concluded, and, at the end, your decision. */
 export function RunPage() {
   const { runId = "" } = useParams();
   const { run, events, loading, error, refresh } = useRun(runId);
@@ -106,16 +120,6 @@ export function RunPage() {
                 <span className="font-medium">Now:</span> {now.label}
               </p>
             )}
-            {run.pr_url && (
-              <a
-                href={run.pr_url}
-                target="_blank"
-                rel="noreferrer noopener"
-                className="mt-4 inline-block rounded-md bg-green-600 px-4 py-2 text-sm font-semibold text-white hover:bg-green-700"
-              >
-                View Pull Request on GitHub →
-              </a>
-            )}
             {working && (
               <div className="mt-4">
                 <CancelButton runId={run.run_id} onDone={refresh} />
@@ -134,8 +138,15 @@ export function RunPage() {
 
           <ReasoningPanel rootCause={run.root_cause} plan={run.implementation_plan} working={working} />
 
-          <Section title="Proposed change" text={run.diff_patch} />
-          <Section title="Test output" text={run.test_output} />
+          <DiffViewer diff={run.diff_patch} />
+          <TestPanel
+            passed={run.test_passed}
+            output={run.test_output}
+            sandboxImage={run.sandbox_image}
+            setupCommand={run.setup_command}
+          />
+
+          {run.status === "awaiting_approval" && <DecisionBar run={run} onDecided={refresh} />}
         </>
       )}
     </div>
