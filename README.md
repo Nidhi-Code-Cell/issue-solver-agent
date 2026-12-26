@@ -135,7 +135,9 @@ the API first.
    npm run dev
    ```
 3. Open <http://localhost:5173>. Enter a repository and issue number, press **Solve Issue**, and
-   follow the run from the history list.
+   follow the run from the history list. Opening a run shows a live checklist of what the agent is
+   doing (fetching the issue, exploring, diagnosing, patching, testing in Docker, waiting for you),
+   its reasoning (root cause and plan), and a **Cancel run** button while it is queued or running.
 
 The API allows the browser origins listed in `CORS_ALLOWED_ORIGINS` (default: the dev server above).
 If the UI runs somewhere else, add its origin to `.env` and restart the API. To point the UI at an API on

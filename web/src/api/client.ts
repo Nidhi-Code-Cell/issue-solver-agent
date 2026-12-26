@@ -1,4 +1,11 @@
-import type { CreateRunRequest, RunCreated, RunDetail, RunList } from "./types";
+import type {
+  CancelResult,
+  CreateRunRequest,
+  RunCreated,
+  RunDetail,
+  RunEvents,
+  RunList,
+} from "./types";
 
 export const DEFAULT_API_BASE_URL = "http://127.0.0.1:8000";
 
@@ -132,4 +139,13 @@ export function createRun(body: CreateRunRequest): Promise<RunCreated> {
 
 export function getRun(runId: string, signal?: AbortSignal): Promise<RunDetail> {
   return request<RunDetail>(`/api/v1/runs/${encodeURIComponent(runId)}`, { signal });
+}
+
+export function getEvents(runId: string, signal?: AbortSignal): Promise<RunEvents> {
+  return request<RunEvents>(`/api/v1/runs/${encodeURIComponent(runId)}/events`, { signal });
+}
+
+/** Stop a run that is queued or running. A run waiting for approval must be rejected instead. */
+export function cancelRun(runId: string): Promise<CancelResult> {
+  return request<CancelResult>(`/api/v1/runs/${encodeURIComponent(runId)}/cancel`, { method: "POST" });
 }

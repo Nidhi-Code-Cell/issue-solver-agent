@@ -1,4 +1,4 @@
-import type { RunDetail, RunSummary } from "../api/types";
+import type { RunDetail, RunEvent, RunSummary } from "../api/types";
 
 export function makeSummary(overrides: Partial<RunSummary> = {}): RunSummary {
   return {
@@ -43,4 +43,15 @@ export function makeDetail(overrides: Partial<RunDetail> = {}): RunDetail {
 /** A JSON Response for mocking ``fetch``. */
 export function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+}
+
+/** A run event with sensible defaults. */
+export function makeEvent(overrides: Partial<RunEvent> & { id: number }): RunEvent {
+  return {
+    node_name: "fetch_issue",
+    event_type: "started",
+    message: "fetch_issue started",
+    created_at: "2026-12-26T10:00:00Z",
+    ...overrides,
+  };
 }

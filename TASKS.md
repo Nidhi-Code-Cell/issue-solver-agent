@@ -280,10 +280,14 @@ executes.
 
 ### `TASK-019`: Live Run Workspace Screen (Progress + AI Reasoning)
 - **Objective:** Show what the agent is doing while it works.
-- **What to Implement:** `/runs/:id` page that polls `GET /runs/{id}` and `/events`; a step timeline (done / running / failed / skipped, retry attempt "n of max"); Markdown cards for root cause and implementation plan; failure and cancelled banners with the error message; a Cancel button for queued/running runs.
+- **What to Implement:** `/runs/:id` page that polls `GET /runs/{id}` and `/events`; a step timeline built from the event log (done / running / waiting for approval / tests did not pass / failed / stopped, with the retry attempt "n of max", how long each step took, and the steps still to come); the root cause and implementation plan as Markdown cards (rendered safely, since the text comes from the model); failure banner with a plain-words suggestion for failures it recognises; neutral banners for cancelled and rejected runs; a Cancel button (with a confirmation) for queued and running runs. Polling stops at a final status after one more look, because the server saves a final status a moment before it logs the last event.
 - **Dependencies:** `TASK-018`
-- **Acceptance Criteria:** Timeline matches the event log for runs with retries, install phase, failure and cancel; polling stops at a final status.
-- **Tests Required:** Web component tests with recorded event sequences.
+- **Acceptance Criteria:**
+  - The timeline matches the event log for runs with retries, an install phase, a failure, a cancel and an approval pause.
+  - A step that was still open when the run ended is shown as stopped, never as in progress.
+  - Model-written text can not inject HTML, load images or open links that keep the opener.
+  - Cancel cannot be sent twice, and a `409` refreshes the page with the server's answer.
+- **Tests Required:** Web tests with event sequences modelled on real runs (timeline logic), the Markdown safety rules, the polling hook (timing, hidden tab, settle look), the cancel flow, and the page itself.
 
 ### `TASK-020`: Approval & Pull Request Screen
 - **Objective:** Let a person review a patch and decide.

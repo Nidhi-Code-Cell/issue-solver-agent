@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, apiBaseUrl, createRun, getRun, listRuns } from "./client";
+import { ApiError, apiBaseUrl, cancelRun, createRun, getEvents, getRun, listRuns } from "./client";
 
 function respond(status: number, body: unknown): Response {
   return new Response(typeof body === "string" ? body : JSON.stringify(body), {
@@ -64,6 +64,32 @@ describe("requests", () => {
     fetchMock.mockResolvedValue(respond(200, {}));
     await getRun("a/b c");
     expect(String(fetchMock.mock.calls[0]?.[0])).toContain("/api/v1/runs/a%2Fb%20c");
+  });
+
+  it("reads the event log of a run", async () => {
+    fetchMock.mockResolvedValue(respond(200, { run_id: "r1", events: [{ id: 1 }] }));
+    const log = await getEvents("r1");
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe("http://127.0.0.1:8000/api/v1/runs/r1/events");
+    expect(log.events).toHaveLength(1);
+  });
+
+  it("cancels a run with a POST and no body", async () => {
+    fetchMock.mockResolvedValue(respond(200, { run_id: "r1", status: "cancelled" }));
+    const result = await cancelRun("r/1");
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("http://127.0.0.1:8000/api/v1/runs/r%2F1/cancel");
+    expect(init.method).toBe("POST");
+    expect(init.body).toBeUndefined();
+    expect(result.status).toBe("cancelled");
+  });
+
+  it("reports a refused cancel in the server's words", async () => {
+    fetchMock.mockResolvedValue(
+      respond(409, { detail: "Run is awaiting approval; reject it with approved=false instead" }),
+    );
+    const error = await failure(cancelRun("r1"));
+    expect(error.kind).toBe("conflict");
+    expect(error.message).toContain("reject it");
   });
 });
 

@@ -1,19 +1,30 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import * as client from "../api/client";
 import { ApiError } from "../api/client";
-import { makeDetail } from "../test/fixtures";
+import type { RunEvent } from "../api/types";
+import { makeDetail, makeEvent } from "../test/fixtures";
 import { RunPage } from "./RunPage";
 
 // A fresh spy per test: resetting one shared spy leaked a rejected promise into the next test.
 let getRun: MockInstance<typeof client.getRun>;
+let getEvents: MockInstance<typeof client.getEvents>;
+let cancelRun: MockInstance<typeof client.cancelRun>;
 
 beforeEach(() => {
   getRun = vi.spyOn(client, "getRun");
+  getEvents = vi.spyOn(client, "getEvents");
+  cancelRun = vi.spyOn(client, "cancelRun");
+  getEvents.mockResolvedValue({ run_id: "r1", events: [] });
 });
 
-afterEach(() => getRun.mockRestore());
+afterEach(() => {
+  getRun.mockRestore();
+  getEvents.mockRestore();
+  cancelRun.mockRestore();
+});
 
 function renderRun() {
   return render(
@@ -25,14 +36,20 @@ function renderRun() {
   );
 }
 
-describe("RunPage", () => {
+function withEvents(events: RunEvent[]) {
+  getEvents.mockResolvedValue({ run_id: "r1", events });
+}
+
+const progress = () => screen.findByRole("list", { name: "Agent progress" });
+
+describe("RunPage: header", () => {
   it("shows a loading note first", async () => {
     let answer: (run: ReturnType<typeof makeDetail>) => void = () => {};
     getRun.mockReturnValue(new Promise((resolve) => (answer = resolve)));
     renderRun();
     expect(screen.getByText("Loading run…")).toBeInTheDocument();
     answer(makeDetail());
-    expect(await screen.findByRole("heading")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: /Fix off-by-one/ })).toBeInTheDocument();
   });
 
   it("shows the title, repository, status and the attempt number", async () => {
@@ -49,46 +66,6 @@ describe("RunPage", () => {
     expect(await screen.findByRole("heading", { name: "Issue #9" })).toBeInTheDocument();
   });
 
-  it("shows the agent's findings once they exist", async () => {
-    getRun.mockResolvedValue(
-      makeDetail({
-        status: "awaiting_approval",
-        root_cause: "The slice bound drops the last item.",
-        implementation_plan: "1. Remove the - 1",
-        diff_patch: "--- a/x.py\n+++ b/x.py\n",
-        test_output: "3 passed in 0.1s",
-      }),
-    );
-    renderRun();
-    expect(await screen.findByText("The slice bound drops the last item.")).toBeInTheDocument();
-    expect(screen.getByText("1. Remove the - 1")).toBeInTheDocument();
-    expect(screen.getByText(/\+\+\+ b\/x\.py/)).toBeInTheDocument();
-    expect(screen.getByText("3 passed in 0.1s")).toBeInTheDocument();
-  });
-
-  it("leaves out sections that are still empty", async () => {
-    getRun.mockResolvedValue(makeDetail({ status: "running" }));
-    renderRun();
-    await screen.findByRole("heading");
-    for (const title of ["Root cause", "Plan", "Proposed change", "Test output"]) {
-      expect(screen.queryByText(title)).not.toBeInTheDocument();
-    }
-  });
-
-  it("tells the user a run is waiting for them", async () => {
-    getRun.mockResolvedValue(makeDetail({ status: "awaiting_approval" }));
-    renderRun();
-    expect(await screen.findByText(/waiting for you/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "the API page" })).toHaveAttribute("href", "http://127.0.0.1:8000/docs");
-  });
-
-  it("does not show that hint for other statuses", async () => {
-    getRun.mockResolvedValue(makeDetail({ status: "completed" }));
-    renderRun();
-    await screen.findByRole("heading");
-    expect(screen.queryByText(/waiting for you/)).not.toBeInTheDocument();
-  });
-
   it("links to the pull request safely", async () => {
     getRun.mockResolvedValue(makeDetail({ status: "completed", pr_url: "https://github.com/octocat/hello/pull/9" }));
     renderRun();
@@ -98,16 +75,218 @@ describe("RunPage", () => {
     expect(link.getAttribute("rel")).toContain("noopener");
   });
 
-  it("shows why a run failed", async () => {
-    getRun.mockResolvedValue(makeDetail({ status: "failed", error_message: "fetch_issue failed: HTTP 404" }));
-    renderRun();
-    expect(await screen.findByRole("alert")).toHaveTextContent("fetch_issue failed: HTTP 404");
-    expect(screen.getByText("Failed")).toBeInTheDocument();
-  });
-
-  it("shows a missing run in plain words", async () => {
+  it("shows a missing run in plain words, without a pointless retry button", async () => {
     getRun.mockImplementation(() => Promise.reject(new ApiError("not_found", "Run not found: r1", 404)));
     renderRun();
     expect(await screen.findByRole("alert")).toHaveTextContent("Run not found: r1");
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+  });
+
+  it("offers to try again after a network error", async () => {
+    const user = userEvent.setup();
+    getRun
+      .mockImplementationOnce(() => Promise.reject(new ApiError("network", "Cannot reach the API.")))
+      .mockResolvedValue(makeDetail({ status: "completed" }));
+    renderRun();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Cannot reach the API.");
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("heading", { name: /Fix off-by-one/ })).toBeInTheDocument();
+  });
+});
+
+describe("RunPage: what the agent is doing", () => {
+  it("shows the finished steps, the current one, and what is still to come", async () => {
+    getRun.mockResolvedValue(makeDetail({ status: "running" }));
+    withEvents([
+      makeEvent({ id: 1, node_name: "fetch_issue", event_type: "started" }),
+      makeEvent({ id: 2, node_name: "fetch_issue", event_type: "completed", message: "Fetched issue #42 with 0 comments" }),
+      makeEvent({ id: 3, node_name: "explore_repo", event_type: "started" }),
+    ]);
+    renderRun();
+
+    const list = await progress();
+    const states = within(list).getAllByRole("listitem").map((li) => li.getAttribute("data-state"));
+    expect(states.slice(0, 3)).toEqual(["done", "running", "pending"]);
+    expect(within(list).getByText("Fetched issue #42 with 0 comments")).toBeInTheDocument();
+    expect(screen.getByText("Now:").parentElement).toHaveTextContent("Now: Exploring the repository");
+  });
+
+  it("shows every step as pending for a run that has not started", async () => {
+    getRun.mockResolvedValue(makeDetail({ status: "queued" }));
+    renderRun();
+
+    const list = await progress();
+    const states = new Set(within(list).getAllByRole("listitem").map((li) => li.getAttribute("data-state")));
+    expect([...states]).toEqual(["pending"]);
+    expect(screen.queryByText("Now:")).not.toBeInTheDocument();
+  });
+
+  it("includes the install step only for a run that has a setup command", async () => {
+    getRun.mockResolvedValue(makeDetail({ status: "queued", setup_command: "npm install" }));
+    renderRun();
+    expect(await screen.findByText("Install dependencies")).toBeInTheDocument();
+  });
+
+  it("explains a retry: the failed test run, the analysis and the second attempt", async () => {
+    getRun.mockResolvedValue(makeDetail({ status: "running", retry_count: 1, max_retries: 3 }));
+    withEvents([
+      makeEvent({ id: 1, node_name: "run_tests_in_sandbox", event_type: "started" }),
+      makeEvent({ id: 2, node_name: "run_tests_in_sandbox", event_type: "completed", message: "Tests failed (exit code 1) in 3.5s" }),
+      makeEvent({ id: 3, node_name: "analyze_test_failure", event_type: "completed", message: "Analyzed test failure; retry 1 of 3" }),
+      makeEvent({ id: 4, node_name: "generate_and_apply_patch", event_type: "started" }),
+    ]);
+    renderRun();
+
+    expect(await screen.findByText("Tests did not pass")).toBeInTheDocument();
+    expect(screen.getByText("Tests failed (exit code 1) in 3.5s")).toBeInTheDocument();
+    expect(screen.getByText("Now:").parentElement).toHaveTextContent("Writing a patch");
+  });
+
+  it("shows the agent's reasoning as formatted cards once it exists", async () => {
+    getRun.mockResolvedValue(
+      makeDetail({
+        status: "awaiting_approval",
+        root_cause: "The slice bound drops the **last** item.",
+        implementation_plan: "1. Remove the `- 1`\n2. Run the tests",
+      }),
+    );
+    renderRun();
+    expect(await screen.findByRole("region", { name: "Root cause" })).toBeInTheDocument();
+    expect(screen.getByText("last").tagName).toBe("STRONG");
+    expect(screen.getByRole("region", { name: "Implementation plan" })).toBeInTheDocument();
+    expect(screen.getAllByRole("listitem").some((li) => li.textContent?.startsWith("Remove the"))).toBe(true);
+  });
+
+  it("says the agent has not worked out the diagnosis yet while it is working", async () => {
+    getRun.mockResolvedValue(makeDetail({ status: "running" }));
+    renderRun();
+    expect((await screen.findAllByText(/has not worked this out yet/)).length).toBe(2);
+  });
+
+  it("shows no reasoning cards for a failed run that never got that far", async () => {
+    getRun.mockResolvedValue(makeDetail({ status: "failed", error_message: "fetch_issue failed: HTTP 404" }));
+    renderRun();
+    await screen.findByRole("heading", { name: /Fix off-by-one/ });
+    expect(screen.queryByRole("region", { name: "Root cause" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the diff and the test output available, folded away", async () => {
+    getRun.mockResolvedValue(
+      makeDetail({ status: "awaiting_approval", diff_patch: "--- a/x.py\n+++ b/x.py\n", test_output: "3 passed in 0.1s" }),
+    );
+    renderRun();
+    expect(await screen.findByText("Proposed change")).toBeInTheDocument();
+    expect(screen.getByText("Test output")).toBeInTheDocument();
+    expect(screen.getByText(/\+\+\+ b\/x\.py/).closest("details")).not.toHaveAttribute("open");
+  });
+});
+
+describe("RunPage: how a run ended", () => {
+  it("tells the user a run is waiting for them", async () => {
+    getRun.mockResolvedValue(makeDetail({ status: "awaiting_approval" }));
+    withEvents([makeEvent({ id: 1, node_name: "await_human_approval", event_type: "interrupted", message: "Tests passed; waiting for human approval" })]);
+    renderRun();
+    expect(await screen.findByText(/The tests passed and the agent is waiting for you/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "the API page" })).toHaveAttribute("href", "http://127.0.0.1:8000/docs");
+    expect(screen.getByText("Now:").parentElement).toHaveTextContent("Waiting for your approval");
+  });
+
+  it("explains why a run failed, with a suggestion for a failure it recognises", async () => {
+    getRun.mockResolvedValue(
+      makeDetail({
+        status: "failed",
+        error_message: "fetch_issue failed: GitHub request failed for o/r#9 (HTTP 404)",
+      }),
+    );
+    withEvents([
+      makeEvent({ id: 1, node_name: "fetch_issue", event_type: "started" }),
+      makeEvent({ id: 2, node_name: "fetch_issue", event_type: "failed", message: "fetch_issue failed: GitHub request failed for o/r#9 (HTTP 404)" }),
+    ]);
+    renderRun();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("HTTP 404");
+    expect(screen.getByText(/could not find that issue/i)).toBeInTheDocument();
+    const list = await progress();
+    expect(within(list).getAllByRole("listitem")[0]).toHaveAttribute("data-state", "failed");
+    expect(screen.queryByText("Now:")).not.toBeInTheDocument();
+  });
+
+  it("shows the failure without a suggestion when it has none", async () => {
+    getRun.mockResolvedValue(makeDetail({ status: "failed", error_message: "Unexpected error: KeyError" }));
+    renderRun();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Unexpected error: KeyError");
+    expect(screen.getAllByRole("paragraph")).toBeDefined();
+    expect(screen.queryByText(/Check the repository/)).not.toBeInTheDocument();
+  });
+
+  it("says a cancelled run pushed nothing", async () => {
+    getRun.mockResolvedValue(makeDetail({ status: "cancelled", error_message: "Run was cancelled" }));
+    renderRun();
+    expect(await screen.findByText(/This run was cancelled\. Nothing was pushed/)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("does not show a spinner or a 'Now' line for a step that was open when the run was cancelled", async () => {
+    getRun.mockResolvedValue(makeDetail({ status: "cancelled", error_message: "Run was cancelled" }));
+    withEvents([
+      makeEvent({ id: 1, node_name: "explore_repo", event_type: "started" }),
+      makeEvent({ id: 2, node_name: "api", event_type: "cancelled", message: "Run cancelled by request" }),
+    ]);
+    const { container } = renderRun();
+
+    const list = await progress();
+    expect(within(list).getAllByRole("listitem").map((li) => li.getAttribute("data-state"))).toEqual([
+      "cancelled",
+      "cancelled",
+    ]);
+    expect(screen.queryByText("Now:")).not.toBeInTheDocument();
+    expect(container.querySelector(".animate-spin")).toBeNull();
+  });
+
+  it("says a rejected run pushed nothing", async () => {
+    getRun.mockResolvedValue(makeDetail({ status: "rejected" }));
+    renderRun();
+    expect(await screen.findByText(/You rejected this change\. Nothing was pushed/)).toBeInTheDocument();
+  });
+
+  it("shows nothing extra for a run that opened its pull request", async () => {
+    getRun.mockResolvedValue(makeDetail({ status: "completed", pr_url: "https://github.com/o/r/pull/1" }));
+    renderRun();
+    await screen.findByRole("link", { name: /View Pull Request/ });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByText(/The tests passed and the agent is waiting for you/)).not.toBeInTheDocument();
+  });
+});
+
+describe("RunPage: cancelling", () => {
+  it.each(["queued", "running"])("offers to cancel a %s run", async (status) => {
+    getRun.mockResolvedValue(makeDetail({ status }));
+    renderRun();
+    expect(await screen.findByRole("button", { name: "Cancel run" })).toBeInTheDocument();
+  });
+
+  it.each(["awaiting_approval", "completed", "failed", "rejected", "cancelled"])(
+    "does not offer to cancel a %s run",
+    async (status) => {
+      getRun.mockResolvedValue(makeDetail({ status }));
+      renderRun();
+      await screen.findByRole("heading", { name: /Fix off-by-one/ });
+      expect(screen.queryByRole("button", { name: "Cancel run" })).not.toBeInTheDocument();
+    },
+  );
+
+  it("cancels, then looks at the run again and shows it as cancelled", async () => {
+    const user = userEvent.setup();
+    getRun.mockResolvedValueOnce(makeDetail({ run_id: "r1", status: "running" }));
+    getRun.mockResolvedValue(makeDetail({ run_id: "r1", status: "cancelled", error_message: "Run was cancelled" }));
+    cancelRun.mockResolvedValue({ run_id: "r1", status: "cancelled" });
+    renderRun();
+
+    await user.click(await screen.findByRole("button", { name: "Cancel run" }));
+    await user.click(screen.getByRole("button", { name: "Yes, cancel" }));
+
+    await waitFor(() => expect(cancelRun).toHaveBeenCalledExactlyOnceWith("r1"));
+    expect(await screen.findByText(/This run was cancelled/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancel run" })).not.toBeInTheDocument();
   });
 });

@@ -3,12 +3,13 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
-import type { RunDetail, RunSummary } from "./api/types";
-import { jsonResponse, makeDetail, makeSummary } from "./test/fixtures";
+import type { RunDetail, RunEvent, RunSummary } from "./api/types";
+import { jsonResponse, makeDetail, makeEvent, makeSummary } from "./test/fixtures";
 
 interface Backend {
   runs: RunSummary[];
   details: Record<string, RunDetail>;
+  events: Record<string, RunEvent[]>;
   created: unknown[];
 }
 
@@ -28,6 +29,21 @@ function install(): void {
     if (url.pathname === "/api/v1/runs") {
       return jsonResponse(200, { items: backend.runs, total: backend.runs.length });
     }
+    const events = /^\/api\/v1\/runs\/([^/]+)\/events$/.exec(url.pathname);
+    if (events) {
+      const id = decodeURIComponent(events[1] ?? "");
+      return backend.details[id]
+        ? jsonResponse(200, { run_id: id, events: backend.events[id] ?? [] })
+        : jsonResponse(404, { detail: "Run not found" });
+    }
+    const cancel = /^\/api\/v1\/runs\/([^/]+)\/cancel$/.exec(url.pathname);
+    if (cancel && init?.method === "POST") {
+      const id = decodeURIComponent(cancel[1] ?? "");
+      const run = backend.details[id];
+      if (!run) return jsonResponse(404, { detail: "Run not found" });
+      backend.details[id] = { ...run, status: "cancelled", error_message: "Run was cancelled" };
+      return jsonResponse(200, { run_id: id, status: "cancelled" });
+    }
     const match = /^\/api\/v1\/runs\/([^/]+)$/.exec(url.pathname);
     const detail = match ? backend.details[decodeURIComponent(match[1] ?? "")] : undefined;
     return detail ? jsonResponse(200, detail) : jsonResponse(404, { detail: "Run not found" });
@@ -36,7 +52,7 @@ function install(): void {
 }
 
 beforeEach(() => {
-  backend = { runs: [], details: {}, created: [] };
+  backend = { runs: [], details: {}, events: {}, created: [] };
   install();
 });
 
@@ -103,6 +119,26 @@ describe("the whole home screen", () => {
     await waitFor(() => expect(screen.queryByText("Loading runs…")).not.toBeInTheDocument());
   });
 
+  it("follows a run from start to cancel through the real client", async () => {
+    const user = userEvent.setup();
+    backend.details["w"] = makeDetail({ run_id: "w", status: "running" });
+    backend.events["w"] = [
+      makeEvent({ id: 1, node_name: "fetch_issue", event_type: "started" }),
+      makeEvent({ id: 2, node_name: "fetch_issue", event_type: "completed", message: "Fetched issue #42 with 0 comments" }),
+      makeEvent({ id: 3, node_name: "explore_repo", event_type: "started" }),
+    ];
+    renderAt("/runs/w");
+
+    expect(await screen.findByText("Fetched issue #42 with 0 comments")).toBeInTheDocument();
+    expect(screen.getByText("Now:").parentElement).toHaveTextContent("Exploring the repository");
+
+    await user.click(screen.getByRole("button", { name: "Cancel run" }));
+    await user.click(screen.getByRole("button", { name: "Yes, cancel" }));
+
+    expect(await screen.findByText(/This run was cancelled/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancel run" })).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([url, init]) => String(url).endsWith("/runs/w/cancel") && init?.method === "POST")).toBe(true);
+  });
   it("explains an unknown page", () => {
     renderAt("/nowhere");
     expect(screen.getByText(/That page does not exist/)).toBeInTheDocument();

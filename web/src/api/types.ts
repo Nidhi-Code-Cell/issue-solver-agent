@@ -65,3 +65,23 @@ export interface RunCreated {
   issue_number: number;
   created_at: string;
 }
+
+/** One line of the run's audit log. */
+export interface RunEvent {
+  id: number;
+  node_name: string;
+  /** started, completed, failed, cancelled, interrupted, resumed (a newer server may add more). */
+  event_type: string;
+  message: string;
+  created_at: string;
+}
+
+export interface RunEvents {
+  run_id: string;
+  events: RunEvent[];
+}
+
+export interface CancelResult {
+  run_id: string;
+  status: string;
+}
