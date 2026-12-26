@@ -2,12 +2,18 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as client from "../api/client";
 import { ApiError } from "../api/client";
+import type { RunEvent } from "../api/types";
 import { makeDetail, makeSummary } from "../test/fixtures";
-import { RUN_REFRESH_MS, useRun } from "./useRun";
+import { RUN_REFRESH_MS, SETTLE_MS, useRun } from "./useRun";
 import { BUSY_REFRESH_MS, IDLE_REFRESH_MS, useRuns } from "./useRuns";
 
 const listRuns = vi.spyOn(client, "listRuns");
 const getRun = vi.spyOn(client, "getRun");
+const getEvents = vi.spyOn(client, "getEvents");
+
+function event(id: number, node: string, type: string): RunEvent {
+  return { id, node_name: node, event_type: type, message: `${node} ${type}`, created_at: "2026-12-26T10:00:00Z" };
+}
 
 function setHidden(hidden: boolean) {
   Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
@@ -17,6 +23,8 @@ beforeEach(() => {
   vi.useFakeTimers();
   listRuns.mockReset();
   getRun.mockReset();
+  getEvents.mockReset();
+  getEvents.mockResolvedValue({ run_id: "r1", events: [] });
   setHidden(false);
 });
 
@@ -127,14 +135,40 @@ describe("useRuns", () => {
 });
 
 describe("useRun", () => {
-  it("loads one run and keeps checking while it is not final", async () => {
+  it("loads the run together with its event log", async () => {
     getRun.mockResolvedValue(makeDetail({ status: "running" }));
+    getEvents.mockResolvedValue({ run_id: "r1", events: [event(1, "fetch_issue", "started")] });
     const { result } = renderHook(() => useRun("r1"));
     expect(result.current.loading).toBe(true);
+    expect(result.current.events).toEqual([]);
     await flush();
     expect(result.current.run?.status).toBe("running");
+    expect(result.current.events).toHaveLength(1);
+    expect(result.current.loading).toBe(false);
+  });
+
+  it("asks for the run before the events, so the log is at least as new as the status", async () => {
+    const order: string[] = [];
+    getRun.mockImplementation(async () => {
+      order.push("run");
+      return makeDetail({ status: "running" });
+    });
+    getEvents.mockImplementation(async () => {
+      order.push("events");
+      return { run_id: "r1", events: [] };
+    });
+    renderHook(() => useRun("r1"));
+    await flush();
+    expect(order).toEqual(["run", "events"]);
+  });
+
+  it("keeps checking while the run is working", async () => {
+    getRun.mockResolvedValue(makeDetail({ status: "running" }));
+    renderHook(() => useRun("r1"));
+    await flush();
     await advance(RUN_REFRESH_MS);
     expect(getRun).toHaveBeenCalledTimes(2);
+    expect(getEvents).toHaveBeenCalledTimes(2);
   });
 
   it("keeps checking a run that waits for approval (the user may decide elsewhere)", async () => {
@@ -145,16 +179,48 @@ describe("useRun", () => {
     expect(getRun).toHaveBeenCalledTimes(2);
   });
 
-  it.each(["completed", "failed", "rejected", "cancelled"])("stops checking once the run is %s", async (status) => {
-    getRun.mockResolvedValue(makeDetail({ status }));
+  it.each(["completed", "failed", "rejected", "cancelled"])(
+    "looks once more after the run is %s, then stops",
+    async (status) => {
+      getRun.mockResolvedValue(makeDetail({ status }));
+      renderHook(() => useRun("r1"));
+      await flush();
+      expect(getRun).toHaveBeenCalledTimes(1);
+      await advance(SETTLE_MS - 1);
+      expect(getRun).toHaveBeenCalledTimes(1);
+      await advance(1);
+      expect(getRun).toHaveBeenCalledTimes(2);
+      await advance(RUN_REFRESH_MS * 5);
+      expect(getRun).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("picks up the last event that was logged just after the final status", async () => {
+    getRun.mockResolvedValue(makeDetail({ status: "failed" }));
+    getEvents
+      .mockResolvedValueOnce({ run_id: "r1", events: [event(1, "run_tests_in_sandbox", "completed")] })
+      .mockResolvedValue({
+        run_id: "r1",
+        events: [event(1, "run_tests_in_sandbox", "completed"), event(2, "mark_failed", "failed")],
+      });
+    const { result } = renderHook(() => useRun("r1"));
+    await flush();
+    expect(result.current.events).toHaveLength(1);
+    await advance(SETTLE_MS);
+    expect(result.current.events).toHaveLength(2);
+  });
+
+  it("does the settling look again if the run is reopened and finishes a second time", async () => {
+    getRun.mockResolvedValueOnce(makeDetail({ status: "completed" })).mockResolvedValue(makeDetail({ status: "running" }));
     renderHook(() => useRun("r1"));
     await flush();
-    await advance(RUN_REFRESH_MS * 5);
-    expect(getRun).toHaveBeenCalledTimes(1);
+    await advance(SETTLE_MS); // now sees "running": polling continues normally
+    await advance(RUN_REFRESH_MS);
+    expect(getRun.mock.calls.length).toBeGreaterThanOrEqual(3);
   });
 
   it("stops checking a run that does not exist, but keeps trying after a network error", async () => {
-    getRun.mockRejectedValue(new ApiError("not_found", "Run not found: r1", 404));
+    getRun.mockImplementation(() => Promise.reject(new ApiError("not_found", "Run not found: r1", 404)));
     const missing = renderHook(() => useRun("r1"));
     await flush();
     expect(missing.result.current.error?.kind).toBe("not_found");
@@ -162,13 +228,32 @@ describe("useRun", () => {
     expect(getRun).toHaveBeenCalledTimes(1);
 
     getRun.mockReset();
-    getRun.mockRejectedValueOnce(new ApiError("network", "offline")).mockResolvedValue(makeDetail({ status: "completed" }));
+    getRun
+      .mockImplementationOnce(() => Promise.reject(new ApiError("network", "offline")))
+      .mockResolvedValue(makeDetail({ status: "running" }));
     const flaky = renderHook(() => useRun("r2"));
     await flush();
     expect(flaky.result.current.error?.kind).toBe("network");
     await advance(RUN_REFRESH_MS);
     expect(flaky.result.current.error).toBeNull();
-    expect(flaky.result.current.run?.status).toBe("completed");
+    expect(flaky.result.current.run?.status).toBe("running");
+  });
+
+  it("reports a failing event log instead of showing a half-loaded page", async () => {
+    getRun.mockResolvedValue(makeDetail({ status: "running" }));
+    getEvents.mockImplementation(() => Promise.reject(new ApiError("server", "boom", 500)));
+    const { result } = renderHook(() => useRun("r1"));
+    await flush();
+    expect(result.current.error?.message).toBe("boom");
+  });
+
+  it("looks again right away when asked", async () => {
+    getRun.mockResolvedValue(makeDetail({ status: "running" }));
+    const { result } = renderHook(() => useRun("r1"));
+    await flush();
+    act(() => result.current.refresh());
+    await flush();
+    expect(getRun).toHaveBeenCalledTimes(2);
   });
 
   it("starts from 'loading' when it is pointed at another run", async () => {
@@ -179,6 +264,7 @@ describe("useRun", () => {
     getRun.mockImplementation(() => new Promise(() => {}));
     rerender({ id: "b" });
     expect(result.current.run).toBeNull();
+    expect(result.current.events).toEqual([]);
     expect(result.current.loading).toBe(true);
   });
 

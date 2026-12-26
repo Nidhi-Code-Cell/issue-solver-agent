@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as client from "../api/client";
@@ -159,6 +159,21 @@ describe("SubmitCard", () => {
     await user.click(screen.getByRole("button", { name: "Solve Issue" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Cannot reach");
     expect(screen.getByRole("button", { name: "Solve Issue" })).toBeEnabled();
+  });
+
+  it("ignores a second submit that lands before the page has re-rendered", async () => {
+    const user = userEvent.setup();
+    createRun.mockImplementation(() => new Promise(() => {}));
+    render(<SubmitCard onCreated={vi.fn()} />);
+    await fillValid(user);
+    const button = screen.getByRole("button", { name: "Solve Issue" });
+
+    act(() => {
+      button.click();
+      button.click();
+    });
+
+    expect(createRun).toHaveBeenCalledTimes(1);
   });
 
   it("disables the button while sending and sends only once for repeated clicks", async () => {
