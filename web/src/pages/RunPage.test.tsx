@@ -12,11 +12,14 @@ import { RunPage } from "./RunPage";
 let getRun: MockInstance<typeof client.getRun>;
 let getEvents: MockInstance<typeof client.getEvents>;
 let cancelRun: MockInstance<typeof client.cancelRun>;
+let decideRun: MockInstance<typeof client.decideRun>;
 
 beforeEach(() => {
   getRun = vi.spyOn(client, "getRun");
   getEvents = vi.spyOn(client, "getEvents");
   cancelRun = vi.spyOn(client, "cancelRun");
+  decideRun = vi.spyOn(client, "decideRun");
+  window.localStorage.clear();
   getEvents.mockResolvedValue({ run_id: "r1", events: [] });
 });
 
@@ -170,14 +173,28 @@ describe("RunPage: what the agent is doing", () => {
     expect(screen.queryByRole("region", { name: "Root cause" })).not.toBeInTheDocument();
   });
 
-  it("keeps the diff and the test output available, folded away", async () => {
+  it("shows the proposed change as a diff and the test result as a panel", async () => {
     getRun.mockResolvedValue(
-      makeDetail({ status: "awaiting_approval", diff_patch: "--- a/x.py\n+++ b/x.py\n", test_output: "3 passed in 0.1s" }),
+      makeDetail({
+        status: "awaiting_approval",
+        diff_patch: "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-old\n+new\n",
+        test_passed: true,
+        test_output: "3 passed in 0.1s",
+      }),
     );
     renderRun();
-    expect(await screen.findByText("Proposed change")).toBeInTheDocument();
-    expect(screen.getByText("Test output")).toBeInTheDocument();
-    expect(screen.getByText(/\+\+\+ b\/x\.py/).closest("details")).not.toHaveAttribute("open");
+    expect(await screen.findByRole("region", { name: "Proposed change" })).toBeInTheDocument();
+    expect(screen.getByRole("table", { name: "Changes in x.py" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Test results" })).toBeInTheDocument();
+    expect(screen.getByText("Tests passed")).toBeInTheDocument();
+  });
+
+  it("shows no diff or test panel for a run that has produced neither", async () => {
+    getRun.mockResolvedValue(makeDetail({ status: "running" }));
+    renderRun();
+    await screen.findByRole("heading", { name: /Fix off-by-one/ });
+    expect(screen.queryByRole("region", { name: "Proposed change" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Test results" })).not.toBeInTheDocument();
   });
 });
 
@@ -187,7 +204,7 @@ describe("RunPage: how a run ended", () => {
     withEvents([makeEvent({ id: 1, node_name: "await_human_approval", event_type: "interrupted", message: "Tests passed; waiting for human approval" })]);
     renderRun();
     expect(await screen.findByText(/The tests passed and the agent is waiting for you/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "the API page" })).toHaveAttribute("href", "http://127.0.0.1:8000/docs");
+    expect(screen.getByRole("region", { name: "Your decision" })).toBeInTheDocument();
     expect(screen.getByText("Now:").parentElement).toHaveTextContent("Waiting for your approval");
   });
 
@@ -288,5 +305,151 @@ describe("RunPage: cancelling", () => {
     await waitFor(() => expect(cancelRun).toHaveBeenCalledExactlyOnceWith("r1"));
     expect(await screen.findByText(/This run was cancelled/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Cancel run" })).not.toBeInTheDocument();
+  });
+});
+
+describe("RunPage: deciding", () => {
+  const WAITING = {
+    status: "awaiting_approval",
+    run_id: "r1",
+    diff_patch: "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-old\n+new\n",
+    test_passed: true,
+    test_output: "3 passed in 0.1s",
+  };
+
+  it("shows the decision box only to a run that is waiting for one", async () => {
+    getRun.mockResolvedValue(makeDetail(WAITING));
+    renderRun();
+    expect(await screen.findByRole("region", { name: "Your decision" })).toBeInTheDocument();
+  });
+
+  it.each(["queued", "running", "completed", "failed", "rejected", "cancelled"])(
+    "does not show the decision box for a %s run",
+    async (status) => {
+      getRun.mockResolvedValue(makeDetail({ status }));
+      renderRun();
+      await screen.findByRole("heading", { name: /Fix off-by-one/ });
+      expect(screen.queryByRole("region", { name: "Your decision" })).not.toBeInTheDocument();
+    },
+  );
+
+  it("puts the decision box after the diff and the tests, so they are reviewed first", async () => {
+    getRun.mockResolvedValue(makeDetail(WAITING));
+    renderRun();
+    const decision = await screen.findByRole("region", { name: "Your decision" });
+    const diff = screen.getByRole("region", { name: "Proposed change" });
+    const tests = screen.getByRole("region", { name: "Test results" });
+    expect(diff.compareDocumentPosition(decision) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(tests.compareDocumentPosition(decision) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("approves, then shows the pull request that was opened", async () => {
+    const user = userEvent.setup();
+    getRun.mockResolvedValueOnce(makeDetail(WAITING));
+    getRun.mockResolvedValue(
+      makeDetail({
+        status: "completed",
+        run_id: "r1",
+        branch_name: "fix/issue-42-r1",
+        pr_url: "https://github.com/octocat/hello/pull/9",
+      }),
+    );
+    decideRun.mockResolvedValue({
+      run_id: "r1",
+      status: "completed",
+      branch_name: "fix/issue-42-r1",
+      pr_url: "https://github.com/octocat/hello/pull/9",
+      error_message: null,
+    });
+    renderRun();
+
+    await user.type(await screen.findByLabelText("Your name"), "alice");
+    await user.click(screen.getByRole("button", { name: "Approve & open PR" }));
+    await user.click(screen.getByRole("button", { name: "Yes, approve and open the PR" }));
+
+    await waitFor(() => expect(decideRun).toHaveBeenCalledExactlyOnceWith("r1", { approved: true, reviewer: "alice" }));
+    const link = await screen.findByRole("link", { name: /View Pull Request on GitHub/ });
+    expect(link).toHaveAttribute("href", "https://github.com/octocat/hello/pull/9");
+    expect(screen.getByText("The pull request is open.")).toBeInTheDocument();
+    expect(screen.getByText("fix/issue-42-r1")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Your decision" })).not.toBeInTheDocument();
+  });
+
+  it("rejects, then shows that nothing was pushed", async () => {
+    const user = userEvent.setup();
+    getRun.mockResolvedValueOnce(makeDetail(WAITING));
+    getRun.mockResolvedValue(makeDetail({ status: "rejected", run_id: "r1" }));
+    decideRun.mockResolvedValue({ run_id: "r1", status: "rejected", branch_name: null, pr_url: null, error_message: null });
+    renderRun();
+
+    await user.type(await screen.findByLabelText("Your name"), "bob");
+    await user.click(screen.getByRole("button", { name: "Reject" }));
+    await user.click(screen.getByRole("button", { name: "Yes, reject it" }));
+
+    expect(await screen.findByText(/You rejected this change\. Nothing was pushed/)).toBeInTheDocument();
+    expect(decideRun).toHaveBeenCalledExactlyOnceWith("r1", { approved: false, reviewer: "bob" });
+  });
+
+  it("shows why the pull request could not be opened, and that the branch is already on GitHub", async () => {
+    const user = userEvent.setup();
+    getRun.mockResolvedValueOnce(makeDetail(WAITING));
+    getRun.mockResolvedValue(
+      makeDetail({
+        status: "failed",
+        run_id: "r1",
+        branch_name: "fix/issue-42-r1",
+        error_message: "create_pr failed: GitHub request failed (HTTP 403)",
+      }),
+    );
+    decideRun.mockResolvedValue({
+      run_id: "r1",
+      status: "failed",
+      branch_name: "fix/issue-42-r1",
+      pr_url: null,
+      error_message: "create_pr failed: GitHub request failed (HTTP 403)",
+    });
+    renderRun();
+
+    await user.type(await screen.findByLabelText("Your name"), "alice");
+    await user.click(screen.getByRole("button", { name: "Approve & open PR" }));
+    await user.click(screen.getByRole("button", { name: "Yes, approve and open the PR" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("HTTP 403");
+    expect(screen.getByText(/was already pushed to GitHub/)).toHaveTextContent("fix/issue-42-r1");
+    expect(screen.queryByRole("link", { name: /View Pull Request/ })).not.toBeInTheDocument();
+  });
+
+  it("shows the real state when somebody else decided first (409)", async () => {
+    const user = userEvent.setup();
+    getRun.mockResolvedValueOnce(makeDetail(WAITING));
+    getRun.mockResolvedValue(makeDetail({ status: "rejected", run_id: "r1" }));
+    decideRun.mockImplementation(() =>
+      Promise.reject(new ApiError("conflict", "Run is 'rejected', not awaiting approval", 409)),
+    );
+    renderRun();
+
+    await user.type(await screen.findByLabelText("Your name"), "alice");
+    await user.click(screen.getByRole("button", { name: "Approve & open PR" }));
+    await user.click(screen.getByRole("button", { name: "Yes, approve and open the PR" }));
+
+    expect(await screen.findByText(/You rejected this change/)).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Your decision" })).not.toBeInTheDocument();
+  });
+});
+
+describe("RunPage: the finished pull request", () => {
+  it("shows the pull request prominently with the branch, and a reminder that the agent never merges", async () => {
+    getRun.mockResolvedValue(
+      makeDetail({
+        status: "completed",
+        branch_name: "fix/issue-42-abcd1234",
+        pr_url: "https://github.com/octocat/hello/pull/9",
+      }),
+    );
+    renderRun();
+    expect(await screen.findByText("The pull request is open.")).toBeInTheDocument();
+    expect(screen.getByText("fix/issue-42-abcd1234")).toBeInTheDocument();
+    expect(screen.getByText(/the agent never merges/)).toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: /View Pull Request/ })).toHaveLength(1);
   });
 });

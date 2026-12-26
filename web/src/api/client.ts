@@ -1,6 +1,8 @@
 import type {
   CancelResult,
   CreateRunRequest,
+  Decision,
+  DecisionResult,
   RunCreated,
   RunDetail,
   RunEvents,
@@ -148,4 +150,16 @@ export function getEvents(runId: string, signal?: AbortSignal): Promise<RunEvent
 /** Stop a run that is queued or running. A run waiting for approval must be rejected instead. */
 export function cancelRun(runId: string): Promise<CancelResult> {
   return request<CancelResult>(`/api/v1/runs/${encodeURIComponent(runId)}/cancel`, { method: "POST" });
+}
+
+/**
+ * Approve or reject the patch of a run that is waiting. The server answers only once the decision
+ * has been applied, so an approval returns after the branch is pushed and the pull request opened.
+ */
+export function decideRun(runId: string, decision: Decision): Promise<DecisionResult> {
+  return request<DecisionResult>(`/api/v1/runs/${encodeURIComponent(runId)}/approve`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(decision),
+  });
 }
