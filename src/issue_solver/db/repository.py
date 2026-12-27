@@ -39,6 +39,11 @@ class RunRepository:
         self._session = session
         self._redactor = SecretRedactor()
 
+    @property
+    def session(self) -> Session:
+        """The database session, for repositories that must share this request's transaction."""
+        return self._session
+
     @contextmanager
     def _transaction(self) -> Iterator[None]:
         try:
@@ -57,8 +62,10 @@ class RunRepository:
         run_id: str | None = None,
         sandbox_image: str | None = None,
         setup_command: str | None = None,
+        user_id: str | None = None,
     ) -> SolveRun:
         run = SolveRun(
+            user_id=user_id,
             repo_url=repo_url,
             issue_number=issue_number,
             test_command=test_command,
@@ -81,15 +88,39 @@ class RunRepository:
             raise RunNotFoundError(f"Run not found: {run_id}")
         return run
 
+    def get_owned_run(
+        self, run_id: str, owner_id: str | None, *, refresh: bool = False
+    ) -> SolveRun:
+        """Like ``get_run``, but a run that belongs to someone else is reported as not found.
+
+        ``owner_id=None`` means "no sign-in" (local mode) and allows any run. A run that exists but
+        is not the caller's raises the same error as one that does not exist, so a stranger cannot
+        tell the two apart.
+        """
+        run = self.get_run(run_id, refresh=refresh)
+        if owner_id is not None and run.user_id != owner_id:
+            raise RunNotFoundError(f"Run not found: {run_id}")
+        return run
+
     def list_runs(
-        self, status: str | None = None, limit: int = 20, offset: int = 0
+        self,
+        status: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+        owner_id: str | None = None,
     ) -> tuple[list[SolveRun], int]:
-        """Return one page (newest first) and the total number of matching runs."""
+        """Return one page (newest first) and the total number of matching runs.
+
+        With ``owner_id`` only that user's runs are listed and counted.
+        """
         query = select(SolveRun)
         count_query = select(func.count()).select_from(SolveRun)
         if status is not None:
             query = query.where(SolveRun.status == status)
             count_query = count_query.where(SolveRun.status == status)
+        if owner_id is not None:
+            query = query.where(SolveRun.user_id == owner_id)
+            count_query = count_query.where(SolveRun.user_id == owner_id)
         page = query.order_by(SolveRun.created_at.desc(), SolveRun.id).limit(limit).offset(offset)
         return list(self._session.scalars(page)), self._session.scalar(count_query) or 0
 

@@ -157,3 +157,98 @@ def test_0002_downgrades_cleanly_and_keeps_rows(alembic_cfg: Config, db_url: str
     with engine.connect() as connection:
         assert connection.execute(text("SELECT count(*) FROM solve_runs")).scalar_one() == 1
     engine.dispose()
+
+
+# --- 0003: users, sessions and run owners (TASK-021) ------------------------------------------
+
+
+def test_0003_adds_users_sessions_and_the_run_owner(alembic_cfg: Config, db_url: str) -> None:
+    command.upgrade(alembic_cfg, "0002")
+    engine = create_db_engine(db_url)
+    assert {"users", "sessions"}.isdisjoint(_tables(engine))
+    assert "user_id" not in _columns(engine)
+    engine.dispose()
+
+    command.upgrade(alembic_cfg, "head")
+
+    engine = create_db_engine(db_url)
+    assert {"users", "sessions"} <= _tables(engine)
+    runs = {c["name"]: c for c in inspect(engine).get_columns("solve_runs")}
+    assert runs["user_id"]["nullable"] is True
+    users = {c["name"] for c in inspect(engine).get_columns("users")}
+    assert users == {
+        "id",
+        "github_id",
+        "login",
+        "name",
+        "avatar_url",
+        "github_token_encrypted",
+        "created_at",
+        "last_login_at",
+    }
+    sessions = {c["name"] for c in inspect(engine).get_columns("sessions")}
+    assert sessions == {"id", "user_id", "created_at", "expires_at"}
+    engine.dispose()
+
+
+def test_0003_keeps_existing_runs_and_leaves_them_without_an_owner(
+    alembic_cfg: Config, db_url: str
+) -> None:
+    from sqlalchemy import text
+
+    command.upgrade(alembic_cfg, "0002")
+    engine = create_db_engine(db_url)
+    with engine.begin() as connection:
+        connection.execute(text(OLD_ROW))
+    engine.dispose()
+
+    command.upgrade(alembic_cfg, "head")
+
+    engine = create_db_engine(db_url)
+    with engine.connect() as connection:
+        row = connection.execute(text("SELECT test_command, user_id FROM solve_runs")).one()
+    engine.dispose()
+    assert tuple(row) == ("pytest", None)
+
+
+def test_0003_indexes_the_lookups_that_every_request_makes(
+    alembic_cfg: Config, db_url: str
+) -> None:
+    command.upgrade(alembic_cfg, "head")
+    engine = create_db_engine(db_url)
+    inspector = inspect(engine)
+    indexed = {
+        table: {col for index in inspector.get_indexes(table) for col in index["column_names"]}
+        for table in ("users", "sessions", "solve_runs")
+    }
+    engine.dispose()
+    assert "github_id" in indexed["users"]
+    assert {"user_id", "expires_at"} <= indexed["sessions"]
+    assert "user_id" in indexed["solve_runs"]
+
+
+def test_0003_makes_github_ids_unique(alembic_cfg: Config, db_url: str) -> None:
+    command.upgrade(alembic_cfg, "head")
+    engine = create_db_engine(db_url)
+    unique = [i for i in inspect(engine).get_indexes("users") if i["unique"]]
+    engine.dispose()
+    assert any(i["column_names"] == ["github_id"] for i in unique)
+
+
+def test_0003_downgrades_cleanly_and_keeps_runs(alembic_cfg: Config, db_url: str) -> None:
+    from sqlalchemy import text
+
+    command.upgrade(alembic_cfg, "head")
+    engine = create_db_engine(db_url)
+    with engine.begin() as connection:
+        connection.execute(text(OLD_ROW))
+    engine.dispose()
+
+    command.downgrade(alembic_cfg, "0002")
+
+    engine = create_db_engine(db_url)
+    assert {"users", "sessions"}.isdisjoint(_tables(engine))
+    assert "user_id" not in _columns(engine)
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT count(*) FROM solve_runs")).scalar_one() == 1
+    engine.dispose()

@@ -22,8 +22,9 @@ from sqlalchemy.orm import Session
 
 from issue_solver import __version__
 from issue_solver.api.executor import GraphRunExecutor, RunExecutor, build_node_deps
-from issue_solver.api.routes import health, runs
+from issue_solver.api.routes import auth, health, runs
 from issue_solver.core.config import Settings, get_settings
+from issue_solver.core.crypto import TokenCipher
 from issue_solver.core.exceptions import RunNotFoundError
 from issue_solver.core.logging import configure_logging
 from issue_solver.db.checkpointer import create_checkpointer
@@ -87,10 +88,15 @@ def create_app(
         app.state.settings = resolved
         app.state.session_factory = session_factory
         app.state.checkpointer = saver
+        app.state.cipher = (
+            TokenCipher(resolved.token_encryption_key.get_secret_value())
+            if resolved.auth_mode == "github" and resolved.token_encryption_key
+            else None
+        )
         app.state.docker_check = docker_check or docker_is_available
         app.state.executor = executor or GraphRunExecutor(
             session_factory,
-            lambda repository: build_node_deps(resolved, repository),
+            lambda repository, user_id: build_node_deps(resolved, repository, user_id),
             saver,
             # Built on demand: creating a WorkspaceManager creates its folder on disk.
             lambda run_id: WorkspaceManager(resolved.workspace_root).cleanup(run_id),
@@ -110,13 +116,18 @@ def create_app(
         lifespan=lifespan,
     )
 
-    origins = (settings or get_settings()).cors_origins
-    if origins:  # the web UI runs on another origin than the API, so the browser asks first
+    configured = settings or get_settings()
+    if (
+        configured.cors_origins
+    ):  # the web UI is on another origin than the API, so browsers ask first
         app.add_middleware(
             CORSMiddleware,
-            allow_origins=origins,
+            allow_origins=configured.cors_origins,
             allow_methods=["GET", "POST"],
             allow_headers=["Content-Type"],
+            # Cookies cross origins only when sign-in is on, and only for the origins named above
+            # (never "*", which the settings refuse).
+            allow_credentials=configured.auth_mode == "github",
         )
 
     @app.exception_handler(RunNotFoundError)
@@ -124,6 +135,7 @@ def create_app(
         return JSONResponse(status_code=404, content={"detail": str(exc)})
 
     app.include_router(health.router)
+    app.include_router(auth.router)
     app.include_router(runs.router)
     return app
 

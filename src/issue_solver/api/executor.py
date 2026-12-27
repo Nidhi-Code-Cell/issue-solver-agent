@@ -17,7 +17,9 @@ from issue_solver.agent.graph import build_graph, initial_state, thread_config
 from issue_solver.agent.llm import get_chat_model
 from issue_solver.agent.nodes.common import NodeDeps, short_message
 from issue_solver.core.config import Settings, looks_like_placeholder
-from issue_solver.core.exceptions import GitHubClientError, IssueSolverError
+from issue_solver.core.crypto import TokenCipher
+from issue_solver.core.exceptions import AuthError, GitHubClientError, IssueSolverError
+from issue_solver.db.auth_repository import AuthRepository
 from issue_solver.db.models import RunStatus
 from issue_solver.db.repository import RunRepository
 from issue_solver.github.client import GitHubClient
@@ -28,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 EXECUTOR_NODE = "executor"
 SessionFactory = Callable[[], Session]
-DepsFactory = Callable[[RunRepository], NodeDeps]
+DepsFactory = Callable[[RunRepository, str | None], NodeDeps]  # (repository, the run's owner id)
 WorkspaceCleaner = Callable[[str], None]
 
 # What happened when a human's answer was handed to a paused run:
@@ -49,18 +51,39 @@ class RunExecutor(Protocol):
     def discard_workspace(self, run_id: str) -> None: ...
 
 
-def build_node_deps(settings: Settings, repository: RunRepository) -> NodeDeps:
-    """The real collaborators for one run. Raises an actionable error if configuration is missing.
+def _run_token(settings: Settings, repository: RunRepository, user_id: str | None) -> str:
+    """The GitHub token this run acts with.
 
-    The GitHub token is checked here, before any work starts: finding out only after a human has
-    approved the patch that a pull request cannot be opened would waste the whole run.
+    Local mode uses the operator's ``GITHUB_TOKEN``. Sign-in mode uses the run owner's own token and
+    *never* falls back to the operator's: a signed-in user must not be able to push with someone
+    else's account.
     """
+    if settings.auth_mode == "github":
+        if user_id is None or settings.token_encryption_key is None:
+            raise AuthError(
+                "This run has no signed-in owner, so there is no GitHub account to use."
+            )
+        cipher = TokenCipher(settings.token_encryption_key.get_secret_value())
+        return AuthRepository(repository.session, cipher).get_token(user_id)
+
     token = settings.github_token.get_secret_value() if settings.github_token else ""
     if not token.strip() or looks_like_placeholder(token):
         raise GitHubClientError(
             "GITHUB_TOKEN is not set (or still the placeholder from .env.example). "
             "Add a real token to your .env file; it is needed to open the pull request."
         )
+    return token
+
+
+def build_node_deps(
+    settings: Settings, repository: RunRepository, user_id: str | None = None
+) -> NodeDeps:
+    """The real collaborators for one run. Raises an actionable error if configuration is missing.
+
+    The GitHub token is checked here, before any work starts: finding out only after a human has
+    approved the patch that a pull request cannot be opened would waste the whole run.
+    """
+    token = _run_token(settings, repository, user_id)
     return NodeDeps(
         repository=repository,
         github=GitHubClient(token=token),
@@ -92,7 +115,7 @@ class GraphRunExecutor:
             with self._session_factory() as session:
                 repository = RunRepository(session)
                 run = repository.get_run(run_id)
-                deps = self._deps_factory(repository)
+                deps = self._deps_factory(repository, run.user_id)
                 graph = build_graph(deps, self._checkpointer)
                 graph.invoke(
                     initial_state(
@@ -123,7 +146,8 @@ class GraphRunExecutor:
         try:
             with self._session_factory() as session:
                 repository = RunRepository(session)
-                graph = build_graph(self._deps_factory(repository), self._checkpointer)
+                owner = repository.get_run(run_id).user_id
+                graph = build_graph(self._deps_factory(repository, owner), self._checkpointer)
                 config = thread_config(run_id)
                 if tuple(graph.get_state(config).next) != (_APPROVAL_NODE,):
                     return "not_paused"

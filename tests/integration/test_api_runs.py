@@ -314,7 +314,7 @@ def test_the_executor_records_a_crash_that_happens_outside_any_node(
     api = make_api()
     executor = api.client.app.state.executor  # type: ignore[attr-defined]
 
-    def explode(_repository: RunRepository) -> Any:
+    def explode(_repository: RunRepository, _user_id: str | None = None) -> Any:
         raise RuntimeError("token ghp_abcdEFGH1234567890 in message")
 
     executor._deps_factory = explode
@@ -563,6 +563,10 @@ def test_the_openapi_document_lists_the_contract_endpoints(make_api: Any) -> Non
         ("GET", "/api/v1/runs/{run_id}/events"),
         ("POST", "/api/v1/runs/{run_id}/approve"),
         ("POST", "/api/v1/runs/{run_id}/cancel"),
+        ("GET", "/auth/login"),
+        ("GET", "/auth/callback"),
+        ("GET", "/auth/me"),
+        ("POST", "/auth/logout"),
     }
     assert schema["info"]["version"] == __version__
     assert schema["paths"]["/api/v1/runs"]["post"]["responses"].keys() >= {"202", "422"}

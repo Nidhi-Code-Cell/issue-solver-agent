@@ -1,10 +1,10 @@
-"""SQLAlchemy 2.0 models for ``solve_runs``, ``run_events`` and ``human_approvals``."""
+"""SQLAlchemy 2.0 models: runs, their events and approvals, and the users who own them."""
 
 import uuid
 from datetime import UTC, datetime
 from enum import StrEnum
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -32,12 +32,42 @@ class Base(DeclarativeBase):
     """Declarative base shared by all models (used by Alembic as ``target_metadata``)."""
 
 
+class User(Base):
+    """A person who signed in with GitHub. Their token is stored encrypted, never in clear."""
+
+    __tablename__ = "users"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_uuid)
+    github_id: Mapped[int] = mapped_column(BigInteger, unique=True, index=True)
+    login: Mapped[str] = mapped_column(String(64), index=True)
+    name: Mapped[str | None] = mapped_column(String(256))
+    avatar_url: Mapped[str | None] = mapped_column(String(512))
+    github_token_encrypted: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    last_login_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class AuthSession(Base):
+    """A signed-in browser. ``id`` is the SHA-256 of the cookie value, never the value itself."""
+
+    __tablename__ = "sessions"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
 class SolveRun(Base):
     """Lifecycle and latest artifacts of one issue-solving run."""
 
     __tablename__ = "solve_runs"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_uuid)
+    # Whose run this is. NULL for runs made without sign-in (local mode, or older than sign-in).
+    user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True
+    )
     repo_url: Mapped[str] = mapped_column(String(512))
     issue_number: Mapped[int] = mapped_column(Integer)
     issue_title: Mapped[str | None] = mapped_column(String(512))

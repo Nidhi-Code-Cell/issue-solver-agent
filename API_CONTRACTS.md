@@ -1,6 +1,12 @@
 # API Contracts & Agent Interfaces
 
-Base URL: `/api/v1` (plus `/health` at root).
+Base URL: `/api/v1` (plus `/health` and `/auth` at root).
+
+**Who may call.** With the default `AUTH_MODE=local` there is no sign-in and every call below is open (keep the
+server on `127.0.0.1`). With `AUTH_MODE=github` (see section 1a) every `/api/v1` call needs a signed-in session
+cookie and answers `401 {"detail": "Not signed in"}` without one; a run that belongs to someone else answers `404`,
+exactly like a run that does not exist; and every `POST` must carry an `Origin` header of the web app or the API
+itself, otherwise `403`. `/health` is always public.
 
 ---
 
@@ -21,7 +27,8 @@ Liveness and readiness check.
 ---
 
 ### `POST /api/v1/runs`
-Submit a new GitHub issue to solve.
+Submit a new GitHub issue to solve. With sign-in, the run belongs to the signed-in user and acts with their
+own GitHub token.
 - **Request Body:**
   ```json
   {
@@ -169,6 +176,8 @@ Resume a paused run (`status == "awaiting_approval"`) with a human decision.
 - **Error Responses:** `404 Not Found`, `409 Conflict` (the run is not in `awaiting_approval` state, another
   request is already deciding it, or the workflow has not reached the approval step yet; retry shortly),
   `422 Unprocessable Entity` (invalid body; the run keeps waiting).
+- **With sign-in:** the `reviewer` field is still required, but the decision is recorded under the **signed-in
+  account**, whatever name is sent.
 
 ---
 
@@ -181,6 +190,37 @@ Cancel a `queued` or `running` run and clean up its workspace.
   finishes, then the run stops before the next step and never reaches the pull request. `cancelled` is final:
   nothing can change the status afterwards. The cloned repository is deleted at once, and again when the
   run stops, in case a running step created it in the meantime.
+
+---
+
+## 1a. Sign-in endpoints (`AUTH_MODE=github`)
+
+In `local` mode `/auth/login`, `/auth/callback` and `/auth/logout` answer `404`.
+
+### `GET /auth/login`
+Starts signing in. Answers `302` to GitHub's authorization page and sets a short-lived `HttpOnly` cookie
+holding a random `state`. Nothing in the request can change where the browser is sent.
+
+### `GET /auth/callback?code=...&state=...`
+Where GitHub sends the browser back. Checks `state` against the cookie (a missing or different value ends the
+attempt before GitHub is contacted), trades `code` for the user's token, stores it encrypted, starts a session and
+answers `302` to `WEB_APP_URL` with the session cookie (`HttpOnly`, `SameSite=Lax`, and `Secure` plus the
+`__Host-` name prefix over https). A failure also answers `302` to `WEB_APP_URL`, with
+`?login_error=` one of `invalid_state`, `access_denied` or `github_error`, and no session. A `code` or `state`
+longer than 300 characters is `422`.
+
+### `GET /auth/me`
+Always `200`, never cached.
+```json
+{ "mode": "github", "authenticated": true,
+  "user": { "login": "octocat", "name": "The Octocat", "avatar_url": "https://avatars.githubusercontent.com/u/1" } }
+```
+Not signed in: `"authenticated": false, "user": null`. In `local` mode: `{"mode": "local", "authenticated": true,
+"user": null}`. No token is ever returned.
+
+### `POST /auth/logout`
+Deletes this browser's session on the server and clears the cookie. Always `200 {"signed_out": true}`, also when
+nobody was signed in. Needs the web app's `Origin`.
 
 ---
 

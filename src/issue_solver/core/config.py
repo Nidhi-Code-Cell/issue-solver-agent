@@ -4,14 +4,34 @@ import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from issue_solver.core.crypto import is_valid_key
 
 # Dummy values shipped in .env.example, e.g. "sk-ant-your_key_here" or "ghp_your_token_here".
 _PLACEHOLDER = re.compile(r"your[_-]|_here\b|changeme|placeholder", re.IGNORECASE)
 # A browser origin is scheme + host (+ port): no path, query or wildcard.
 _ORIGIN = re.compile(r"https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?")
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "[::1]"})
+# GitHub OAuth scopes are lower-case words, ``:`` and ``_``, separated by spaces or commas.
+_SCOPE = re.compile(r"[a-z:_]+(?:[ ,]+[a-z:_]+)*")
+CALLBACK_PATH = "/auth/callback"
+
+
+def _check_url(value: str, name: str) -> str:
+    """http(s) with a host. Plain http is only for this machine; anything else must be https."""
+    parts = urlsplit(value)
+    host = parts.hostname or ""
+    if parts.scheme not in {"http", "https"} or not host or parts.username or parts.password:
+        raise ValueError(f"{name} must be a full http(s) address such as https://example.com")
+    if parts.scheme == "http" and host not in {"localhost", "127.0.0.1", "::1"}:
+        raise ValueError(f"{name} must use https (plain http is only allowed for localhost)")
+    if parts.query or parts.fragment:
+        raise ValueError(f"{name} must not contain a query or fragment")
+    return value
 
 
 def looks_like_placeholder(value: str) -> bool:
@@ -62,6 +82,25 @@ class Settings(BaseSettings):
     # would let any website you visit drive this API, and it cannot be combined with sign-in.
     cors_allowed_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
+    # Sign-in. "local" (default) is single-user: no login, and the operator's GITHUB_TOKEN is used.
+    # "github" makes every user sign in with GitHub, and runs use that user's own token.
+    auth_mode: Literal["local", "github"] = "local"
+    github_oauth_client_id: str | None = None
+    github_oauth_client_secret: SecretStr | None = None
+    # The least access that can open pull requests on public repositories.
+    # Use "repo" to allow private ones.
+    github_oauth_scope: str = "public_repo"
+    # Where GitHub sends the browser back to; must equal the callback URL of the OAuth App.
+    oauth_redirect_url: str | None = None
+    # Where the browser is sent after signing in (the web UI).
+    web_app_url: str = "http://localhost:5173"
+    # Key that encrypts users' GitHub tokens in the database (see core/crypto.py).
+    token_encryption_key: SecretStr | None = None
+    session_ttl_hours: int = Field(default=24, gt=0, le=24 * 30)
+    # Only change these to test against a stand-in for GitHub.
+    github_oauth_base_url: str = "https://github.com"
+    github_api_base_url: str = "https://api.github.com"
+
     # Agent defaults
     max_retries: int = Field(default=3, ge=1, le=10)
     workspace_root: Path = Path("./workspaces")
@@ -73,6 +112,10 @@ class Settings(BaseSettings):
         "openai_api_key",
         "gemini_api_key",
         "llm_model",
+        "github_oauth_client_id",
+        "github_oauth_client_secret",
+        "oauth_redirect_url",
+        "token_encryption_key",
         mode="before",
     )
     @classmethod
@@ -81,6 +124,74 @@ class Settings(BaseSettings):
         if isinstance(value, str) and not value.strip():
             return None
         return value
+
+    @field_validator("github_oauth_scope")
+    @classmethod
+    def _scope_must_be_plain(cls, value: str) -> str:
+        if _SCOPE.fullmatch(value.strip()) is None:
+            raise ValueError(
+                "GITHUB_OAUTH_SCOPE must be GitHub scope names such as public_repo or repo"
+            )
+        return value.strip()
+
+    @field_validator("web_app_url", "oauth_redirect_url")
+    @classmethod
+    def _addresses_must_be_urls(cls, value: str | None, info: Any) -> str | None:
+        return None if value is None else _check_url(value, info.field_name.upper())
+
+    @field_validator("github_oauth_base_url", "github_api_base_url")
+    @classmethod
+    def _provider_addresses_must_be_urls(cls, value: str, info: Any) -> str:
+        return _check_url(value, info.field_name.upper()).rstrip("/")
+
+    @model_validator(mode="after")
+    def _github_mode_needs_its_settings(self) -> "Settings":
+        """Refuse to start half-configured: a sign-in that only half works is worse than none."""
+        if self.auth_mode != "github":
+            return self
+        missing = [
+            name
+            for name, value in (
+                ("GITHUB_OAUTH_CLIENT_ID", self.github_oauth_client_id),
+                ("GITHUB_OAUTH_CLIENT_SECRET", self.github_oauth_client_secret),
+                ("OAUTH_REDIRECT_URL", self.oauth_redirect_url),
+                ("TOKEN_ENCRYPTION_KEY", self.token_encryption_key),
+            )
+            if value is None
+        ]
+        if missing:
+            raise ValueError(f"AUTH_MODE=github needs these settings in .env: {', '.join(missing)}")
+        assert self.token_encryption_key is not None and self.oauth_redirect_url is not None
+        if not is_valid_key(self.token_encryption_key.get_secret_value()):
+            raise ValueError(
+                "TOKEN_ENCRYPTION_KEY is not a valid key. Create one with: "
+                "python -c 'from issue_solver.core.crypto import generate_key; "
+                "print(generate_key())'"
+            )
+        if not self.oauth_redirect_url.endswith(CALLBACK_PATH):
+            raise ValueError(f"OAUTH_REDIRECT_URL must end with {CALLBACK_PATH}")
+        return self
+
+    @property
+    def cookie_secure(self) -> bool:
+        """Cookies are marked Secure whenever the API is reached over https."""
+        return bool(self.oauth_redirect_url and self.oauth_redirect_url.startswith("https://"))
+
+    @property
+    def api_origin(self) -> str | None:
+        """The origin the API itself is served from (taken from the OAuth callback address)."""
+        if not self.oauth_redirect_url:
+            return None
+        parts = urlsplit(self.oauth_redirect_url)
+        return f"{parts.scheme}://{parts.netloc}"
+
+    @property
+    def trusted_origins(self) -> frozenset[str]:
+        """Origins whose requests may change data on behalf of a signed-in user."""
+        origins = set(self.cors_origins)
+        if self.api_origin:
+            origins.add(self.api_origin)  # the API's own pages (such as /docs)
+        return frozenset(origins)
 
     @field_validator("cors_allowed_origins")
     @classmethod

@@ -131,11 +131,13 @@ def build_api(
     def session_factory() -> Session:
         return SessionLocal(bind=engine)
 
-    def fake_deps(repository: RunRepository) -> Any:
+    def fake_deps(repository: RunRepository, user_id: str | None = None) -> Any:
         workspace, _ = local_workspace(tmp_path / "ws", remote)
         return build_deps(repository, workspace, llm=fake_llm, github=fake_gh, sandbox=fake_sandbox)
 
-    deps_factory = (lambda repo: build_node_deps(settings, repo)) if real_deps else fake_deps
+    deps_factory = (
+        (lambda repo, user_id: build_node_deps(settings, repo, user_id)) if real_deps else fake_deps
+    )
     cleaner = cleanup or (lambda run_id: WorkspaceManager(tmp_path / "ws").cleanup(run_id))
     executor = GraphRunExecutor(session_factory, deps_factory, checkpointer, cleaner)
     app = create_app(

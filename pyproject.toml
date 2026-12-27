@@ -25,6 +25,8 @@ dependencies = [
     "PyGithub>=2.4",
     "GitPython>=3.1",
     "docker>=7.0",
+    "cryptography>=43",
+    "requests>=2.32",
 ]
 
 [project.optional-dependencies]

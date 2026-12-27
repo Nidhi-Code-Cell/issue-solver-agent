@@ -106,3 +106,56 @@ def test_configure_logging_redacts_settings_secrets(
     assert len(err_lines) == 1
     assert "plain-secret-value" not in err_lines[0]
     assert REDACTED in err_lines[0]
+
+
+# --- OAuth tokens and the new secrets (TASK-021) ----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "gho_16C7e42F292c6912E7710c838347Ae178B4a",  # OAuth access token of a user
+        "ghu_16C7e42F292c6912E7710c838347Ae178B4a",
+        "ghs_16C7e42F292c6912E7710c838347Ae178B4a",
+        "ghr_16C7e42F292c6912E7710c838347Ae178B4a",
+    ],
+)
+def test_github_oauth_token_shapes_are_redacted(token: str) -> None:
+    redacted = SecretRedactor().redact(
+        f"clone failed for https://x:{token}@github.com/o/r and {token}"
+    )
+    assert token not in redacted
+    assert redacted.count("***REDACTED***") == 2
+
+
+def test_the_other_token_shapes_still_work() -> None:
+    text = "ghp_abcdEFGH1234567890 github_pat_11AAAA_bbbb sk-ant-api03-abc"
+    assert "ghp_abcd" not in SecretRedactor().redact(text)
+    assert "github_pat_11" not in SecretRedactor().redact(text)
+    assert "sk-ant" not in SecretRedactor().redact(text)
+
+
+def test_ordinary_text_is_left_alone() -> None:
+    text = "the ghost_writer wrote ghosts_of_the_past and a ghp without underscore"
+    assert SecretRedactor().redact(text) == text
+
+
+def test_every_configured_secret_is_masked_including_the_new_ones() -> None:
+    from issue_solver.core.crypto import generate_key
+    from issue_solver.core.logging import _collect_secrets
+
+    key = generate_key()
+    settings = Settings(  # type: ignore[call-arg]
+        _env_file=None,
+        github_token="ghp_operator1234567890",
+        gemini_api_key="AIzaSyGeminiKeyValue123",
+        auth_mode="github",
+        github_oauth_client_id="id",
+        github_oauth_client_secret="oauth-client-secret-value",
+        oauth_redirect_url="http://localhost:8000/auth/callback",
+        token_encryption_key=key,
+    )
+    secrets = _collect_secrets(settings)
+    for expected in ("AIzaSyGeminiKeyValue123", "oauth-client-secret-value", key):
+        assert expected in secrets
+        assert expected not in SecretRedactor(secrets).redact(f"leaked {expected} here")

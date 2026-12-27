@@ -384,7 +384,7 @@ def test_a_configuration_problem_at_approval_time_fails_the_run_with_a_message(
     run_id = paused_run(api)
     executor = api.client.app.state.executor  # type: ignore[attr-defined]
 
-    def broken(_repository: Any) -> Any:
+    def broken(_repository: Any, _user_id: Any = None) -> Any:
         raise GitHubClientError("GITHUB_TOKEN is not set")
 
     executor._deps_factory = broken
@@ -690,8 +690,8 @@ def test_a_step_that_fails_because_its_workspace_vanished_in_a_cancel_is_not_a_f
     executor = api.client.app.state.executor  # type: ignore[attr-defined]
     original_factory = executor._deps_factory
 
-    def factory(repository: Any) -> Any:
-        deps = original_factory(repository)
+    def factory(repository: Any, user_id: Any = None) -> Any:
+        deps = original_factory(repository, user_id)
 
         def cancelled_then_gone(*_a: Any, **_k: Any) -> Any:
             api.repository().transition_status(
@@ -721,7 +721,7 @@ def test_a_crash_in_a_cancelled_run_is_not_recorded_as_a_failure_by_the_executor
     assert api.cancel(created.id).status_code == 200
     executor = api.client.app.state.executor  # type: ignore[attr-defined]
 
-    def explode(_repository: Any) -> Any:
+    def explode(_repository: Any, _user_id: Any = None) -> Any:
         raise RuntimeError("something broke after the cancel")
 
     executor._deps_factory = explode

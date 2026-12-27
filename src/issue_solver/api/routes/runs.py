@@ -3,8 +3,9 @@
 import logging
 from typing import Annotated, Any
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Path, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query
 
+from issue_solver.api.auth import PrincipalDep, csrf_guard
 from issue_solver.api.dependencies import ExecutorDep, RepositoryDep, SettingsDep
 from issue_solver.api.schemas import (
     ApprovalResponse,
@@ -24,7 +25,7 @@ from issue_solver.db.models import RunStatus
 from issue_solver.sandbox.runner import validate_image
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/api/v1/runs", tags=["runs"])
+router = APIRouter(prefix="/api/v1/runs", tags=["runs"], dependencies=[Depends(csrf_guard)])
 
 RunId = Annotated[str, Path(min_length=1, max_length=64, description="The run's UUID")]
 NOT_FOUND: dict[int | str, dict[str, Any]] = {404: {"description": "No run with this id"}}
@@ -60,6 +61,7 @@ def submit_run(
     repository: RepositoryDep,
     executor: ExecutorDep,
     settings: SettingsDep,
+    principal: PrincipalDep,
 ) -> RunCreatedResponse:
     """Store a new run as ``queued`` and start solving it in the background."""
     _check_sandbox_options(body, settings)
@@ -70,6 +72,7 @@ def submit_run(
         max_retries=body.max_retries,
         sandbox_image=body.sandbox_image,
         setup_command=body.setup_command,
+        user_id=principal.user_id,
     )
     background_tasks.add_task(executor.execute, run.id)
     return RunCreatedResponse.from_run(run)
@@ -78,27 +81,34 @@ def submit_run(
 @router.get("", response_model=RunListResponse)
 def list_runs(
     repository: RepositoryDep,
+    principal: PrincipalDep,
     status: RunStatus | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> RunListResponse:
     """Newest first, optionally filtered by status, with the total number of matches."""
     runs, total = repository.list_runs(
-        status=status.value if status else None, limit=limit, offset=offset
+        status=status.value if status else None,
+        limit=limit,
+        offset=offset,
+        owner_id=principal.user_id,
     )
     return RunListResponse(items=[RunSummary.from_run(run) for run in runs], total=total)
 
 
 @router.get("/{run_id}", response_model=RunDetail, responses=NOT_FOUND)
-def get_run(run_id: RunId, repository: RepositoryDep) -> RunDetail:
+def get_run(run_id: RunId, repository: RepositoryDep, principal: PrincipalDep) -> RunDetail:
     """Everything known about a run: diagnosis, plan, diff and the latest test output."""
-    return RunDetail.from_run(repository.get_run(run_id))
+    return RunDetail.from_run(repository.get_owned_run(run_id, principal.user_id))
 
 
 @router.get("/{run_id}/events", response_model=RunEventsResponse, responses=NOT_FOUND)
-def get_run_events(run_id: RunId, repository: RepositoryDep) -> RunEventsResponse:
+def get_run_events(
+    run_id: RunId, repository: RepositoryDep, principal: PrincipalDep
+) -> RunEventsResponse:
     """The run's audit log, oldest first."""
-    events = repository.list_events(run_id)  # raises RunNotFoundError (404) for an unknown run
+    repository.get_owned_run(run_id, principal.user_id)  # 404 for an unknown or foreign run
+    events = repository.list_events(run_id)
     return RunEventsResponse(
         run_id=run_id, events=[RunEventItem.from_event(event) for event in events]
     )
@@ -110,22 +120,32 @@ def _conflict(message: str) -> HTTPException:
 
 @router.post("/{run_id}/approve", response_model=ApprovalResponse, responses=CONFLICT)
 def approve_run(
-    run_id: RunId, body: ApproveRequest, repository: RepositoryDep, executor: ExecutorDep
+    run_id: RunId,
+    body: ApproveRequest,
+    repository: RepositoryDep,
+    executor: ExecutorDep,
+    principal: PrincipalDep,
 ) -> ApprovalResponse:
     """Give the run's paused workflow a human decision, then wait for what follows.
 
     Approving opens the pull request (never merges it); rejecting ends the run. The answer is
     ``200`` either way, with ``status`` ``completed``, ``rejected`` or ``failed``. A failed pull
     request is reported in ``error_message`` (and ``branch_name``, if the branch was pushed).
+
+    With sign-in the reviewer is always the signed-in account: the ``reviewer`` in the body is
+    ignored, so a decision cannot be recorded under somebody else's name.
     """
-    run = repository.get_run(run_id, refresh=True)
+    run = repository.get_owned_run(run_id, principal.user_id, refresh=True)
     if run.status != RunStatus.AWAITING_APPROVAL.value:
         raise _conflict(f"Run is '{run.status}', not awaiting approval")
     # Claim the run atomically. If two requests arrive together, exactly one gets past this line.
     if not repository.transition_status(run_id, [RunStatus.AWAITING_APPROVAL], RunStatus.RUNNING):
         raise _conflict("Another request is already deciding this run")
 
-    outcome = executor.resume(run_id, body.model_dump())
+    answer = body.model_dump()
+    if principal.mode == "github":
+        answer["reviewer"] = principal.login
+    outcome = executor.resume(run_id, answer)
     if outcome != "finished":
         # The decision was not applied: hand the run back so the reviewer can try again.
         repository.transition_status(run_id, [RunStatus.RUNNING], RunStatus.AWAITING_APPROVAL)
@@ -139,14 +159,16 @@ def approve_run(
 
 
 @router.post("/{run_id}/cancel", response_model=CancelResponse, responses=CONFLICT)
-def cancel_run(run_id: RunId, repository: RepositoryDep, executor: ExecutorDep) -> CancelResponse:
+def cancel_run(
+    run_id: RunId, repository: RepositoryDep, executor: ExecutorDep, principal: PrincipalDep
+) -> CancelResponse:
     """Cancel a queued or running run and delete its cloned repository.
 
     Cancellation is cooperative: a step that is already running finishes, then the run stops
     before the next one. A run waiting for approval is not cancelled here: reject it instead
     (``approve`` with ``approved: false``).
     """
-    run = repository.get_run(run_id, refresh=True)
+    run = repository.get_owned_run(run_id, principal.user_id, refresh=True)
     if run.status == RunStatus.AWAITING_APPROVAL.value:
         raise _conflict("Run is awaiting approval; reject it with approved=false instead")
     if run.status not in {s.value for s in CANCELLABLE}:
