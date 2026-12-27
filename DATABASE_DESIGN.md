@@ -9,10 +9,12 @@ The system uses a dual-persistence strategy:
 ## 1. Entity-Relationship Overview
 
 ```text
-solve_runs (1) --------< (N) run_events
-    |
-    +------------------< (N) human_approvals
+users (1) -------------< (N) solve_runs (1) --------< (N) run_events
+  |                              |
+  +--------< (N) sessions        +------------------< (N) human_approvals
 ```
+
+`solve_runs.user_id` is empty for runs made without sign-in (local mode, and rows older than migration `0003`).
 
 ---
 
@@ -31,6 +33,7 @@ Stores the lifecycle and latest artifacts of each issue-solving run.
 | `root_cause` | `Text` | NULLABLE | Identified root cause |
 | `implementation_plan` | `Text` | NULLABLE | Generated implementation plan |
 | `diff_patch` | `Text` | NULLABLE | Unified git diff of generated changes |
+| `user_id` | `String(36)` | NULLABLE, FK `users.id` ON DELETE SET NULL, INDEX | Owner of the run. `NULL` for runs made without sign-in (local mode, and rows older than migration `0003`); in sign-in mode a run without an owner is visible to nobody |
 | `test_command` | `String(256)` | NOT NULL | Test command executed in sandbox |
 | `sandbox_image` | `String(256)` | NULLABLE | Image the run's tests and install use; `NULL` means the built-in image (added in migration `0002`) |
 | `setup_command` | `String(256)` | NULLABLE | Dependency install command run once before the tests; `NULL` means no install phase (migration `0002`) |
@@ -67,6 +70,32 @@ Records explicit human-in-the-loop decisions before PR creation.
 | `reviewer` | `String(128)` | NOT NULL | Reviewer identifier |
 | `comment` | `Text` | NULLABLE | Optional review feedback |
 | `created_at` | `DateTime(tz)` | NOT NULL | UTC timestamp |
+
+---
+
+### `users`
+A person who signed in with GitHub (`AUTH_MODE=github`). Added in migration `0003`.
+
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | `String(36)` | PRIMARY KEY | UUID4 |
+| `github_id` | `BigInteger` | NOT NULL, UNIQUE | GitHub's numeric account id. Accounts are matched on this, never on the login, which can be renamed or reused |
+| `login` | `String(64)` | NOT NULL, INDEX | GitHub username, refreshed at every sign-in |
+| `name` | `String(256)` | NULLABLE | Display name |
+| `avatar_url` | `String(512)` | NULLABLE | An https address only |
+| `github_token_encrypted` | `Text` | NOT NULL | The user's GitHub access token, encrypted with Fernet. Never stored or logged in clear |
+| `created_at` | `DateTime(tz)` | NOT NULL | First sign-in |
+| `last_login_at` | `DateTime(tz)` | NOT NULL | Latest sign-in |
+
+### `sessions`
+A signed-in browser.
+
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | `String(64)` | PRIMARY KEY | SHA-256 (hex) of the cookie value. The cookie value itself is never stored |
+| `user_id` | `String(36)` | NOT NULL, FK `users.id` ON DELETE CASCADE, INDEX | Who is signed in |
+| `created_at` | `DateTime(tz)` | NOT NULL | When the session started |
+| `expires_at` | `DateTime(tz)` | NOT NULL, INDEX | Absolute expiry (`SESSION_TTL_HOURS`). Expired rows are removed when met and at every sign-in |
 
 ---
 

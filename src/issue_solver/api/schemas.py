@@ -135,6 +135,26 @@ class CancelResponse(BaseModel):
     status: str
 
 
+class MeUser(BaseModel):
+    """The signed-in person, as far as the web app needs to show them."""
+
+    login: str
+    name: str | None
+    avatar_url: str | None
+
+
+class MeResponse(BaseModel):
+    """``GET /auth/me``. ``user`` is ``null`` when nobody is signed in, and in local mode."""
+
+    mode: Literal["local", "github"]
+    authenticated: bool
+    user: MeUser | None
+
+
+class SignOutResponse(BaseModel):
+    signed_out: bool
+
+
 class RunCreatedResponse(BaseModel):
     run_id: str
     status: str

@@ -17,6 +17,10 @@ class PatchApplicationError(IssueSolverError):
     """Raised when a patch cannot be applied or a path escapes the workspace."""
 
 
+class AuthError(IssueSolverError):
+    """Raised when sign-in, a session or a stored GitHub token cannot be used."""
+
+
 class RunNotFoundError(IssueSolverError):
     """Raised when a solve run does not exist."""
 

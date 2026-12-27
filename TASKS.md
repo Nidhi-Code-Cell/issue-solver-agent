@@ -306,9 +306,26 @@ executes.
 
 ### `TASK-021`: GitHub Sign-In & Per-User Runs (backend)
 - **Objective:** Users act with their own GitHub account instead of the operator's personal token.
-- **What to Implement:** GitHub OAuth (authorization-code flow, `state` check), `users` table, server-side sessions in an `HttpOnly`, `Secure`, `SameSite=Lax` cookie, the user's GitHub token stored **encrypted** (Fernet key from settings), `solve_runs.user_id`, every run endpoint scoped to the signed-in user (other users' runs return `404`), runs clone/push/open the PR with the user's token, CSRF defence for cookie-authenticated POSTs, CORS with credentials for named origins only, `/auth/login`, `/auth/callback`, `/auth/logout`, `/auth/me`. Local single-user mode stays available behind a setting.
+- **What to Implement:**
+  - `AUTH_MODE` setting: `local` (default; exactly today's behaviour, no login, the operator's `GITHUB_TOKEN`) or `github`. `github` mode refuses to start unless its settings are complete and valid, and names what is missing.
+  - GitHub OAuth authorization-code flow: `GET /auth/login` (random `state`, kept in a short-lived `HttpOnly` cookie), `GET /auth/callback` (constant-time `state` check, code-for-token exchange, identity lookup), `POST /auth/logout`, `GET /auth/me`. After sign-in the browser is sent only to the configured web app URL (no caller-supplied redirect).
+  - `users` and `sessions` tables (migration `0003`). The session cookie carries a random 256-bit id; only its SHA-256 hash is stored, so a database leak does not yield live sessions. A new id is issued on every sign-in. Cookie: `HttpOnly`, `SameSite=Lax`, `Secure` (and the `__Host-` prefix) whenever the API is served over https; absolute expiry.
+  - The user's GitHub token is stored **encrypted** (Fernet, key from `TOKEN_ENCRYPTION_KEY`), decrypted only in memory when a run needs it, and never returned by the API or written to logs and events. The secret redactor learns GitHub's OAuth token prefixes (`gho_`, `ghu_`, `ghs_`, `ghr_`).
+  - `solve_runs.user_id`: every run endpoint is scoped to the signed-in user, and another user's run answers `404` exactly like a missing one. Not signed in is `401`; `/health` stays public.
+  - **A signed-in user's run only ever uses that user's token.** In `github` mode the operator's `GITHUB_TOKEN` is never used for a run, and a run without a usable user token fails with a clear "sign in again" message.
+  - The reviewer recorded for an approval is the signed-in account, whatever the request body says, so the audit trail cannot be spoofed.
+  - CSRF defence for cookie-authenticated unsafe requests: the `Origin` header must be present and be an allowed origin; otherwise `403`. CORS answers with credentials only in `github` mode and only for the named origins.
+- **Out of scope (TASK-022 and TASK-023):** the login screen and user menu, Docker Compose and PostgreSQL, rate limits, quotas and a user allowlist.
+- **Expected Files:** `src/issue_solver/core/crypto.py`, `src/issue_solver/github/oauth.py`, `src/issue_solver/db/auth_repository.py`, `src/issue_solver/api/auth.py`, `src/issue_solver/api/routes/auth.py`, `alembic/versions/0003_users_sessions.py`, plus changes to config, models, repository, schemas, dependencies, executor, `main.py` and `routes/runs.py`.
 - **Dependencies:** `TASK-018`
-- **Needs from the operator:** a GitHub OAuth App (client id and secret) created in GitHub settings.
+- **Needs from the operator:** a GitHub OAuth App (client id and secret) created in GitHub settings, and a generated encryption key. Both go in `.env`; neither is ever committed.
+- **Acceptance Criteria:**
+  - With the default settings nothing changes: no login, existing behaviour and tests intact.
+  - In `github` mode an unauthenticated request to any run endpoint is `401`, and a user can neither see nor change another user's run.
+  - A forged or wrong `state`, a missing `state` cookie, or a GitHub error never creates a session.
+  - A cross-site POST with a valid session cookie is refused.
+  - The stored token is not readable from the database, and no response, log line or run event contains a token.
+- **Tests Required:** crypto, settings validation, auth repository and sessions, the OAuth client (GitHub mocked), the auth routes (state, cookies, errors, logout), per-user isolation on every run endpoint, CSRF and CORS, the per-user token reaching the run, migration `0003`, and redaction of OAuth tokens.
 
 ### `TASK-022`: Login UI, PostgreSQL & Docker Compose
 - **Objective:** One command starts the whole product for several users.

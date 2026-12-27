@@ -52,6 +52,14 @@
 
 ---
 
+### Sign-in (optional)
+
+`AUTH_MODE=local` (default) is single-user with no login. `AUTH_MODE=github` adds GitHub OAuth: the routes in
+`api/routes/auth.py`, the OAuth client in `github/oauth.py`, users and sessions in `db/auth_repository.py`, and
+token encryption in `core/crypto.py`. Every run belongs to a user (`solve_runs.user_id`), every run endpoint is
+scoped to the caller, and the run's graph is built with *that user's* GitHub token (`build_node_deps`). See
+`SECURITY.md` section 2a.
+
 ### Web UI (`web/`)
 
 A single-page app (React + Vite + TypeScript + Tailwind) outside the Python package. It only uses the

@@ -63,6 +63,41 @@ laptop", and keep the API on `127.0.0.1` (it has no authentication).
 
 ---
 
+## 2a. Sign-in with GitHub (`AUTH_MODE=github`)
+
+By default (`AUTH_MODE=local`) the server has no login and uses the operator's `GITHUB_TOKEN`: that is for
+one person on one machine, and the API must stay on `127.0.0.1`. To let several people use it, switch to
+`AUTH_MODE=github`. The rules below then apply, and each has a test.
+
+| Property | How it is enforced |
+| :--- | :--- |
+| **Everyone acts as themselves** | A run clones, pushes and opens its pull request with the *signed-in user's own* GitHub token. The operator's `GITHUB_TOKEN` is never used for a run in this mode, even if it is set; a run with no usable owner token fails with "sign in again". |
+| **Runs are private** | Every run endpoint is limited to the signed-in user's runs. Someone else's run answers `404`, byte for byte like a run that does not exist, so its existence is not revealed. Runs with no owner are visible to nobody. Not signed in is `401`. `/health` stays public. |
+| **The reviewer is who you are** | The `reviewer` recorded with an approval is the signed-in account. Whatever name a request sends is ignored, so a decision cannot be signed with another person's name. |
+| **Tokens are encrypted at rest** | Fernet (AES-128-CBC + HMAC) with `TOKEN_ENCRYPTION_KEY`, which exists only in the server's environment. A copy of the database cannot be used to act as a user. The token is decrypted in memory only when a run needs it, and is never returned by the API. A key that is malformed, or is an obvious placeholder (for example all `A`), is refused at start-up. |
+| **Sessions** | A random 256-bit cookie value; the database stores only its SHA-256, so a database copy contains no live session. A new value is issued at every sign-in (a value planted beforehand never becomes a login). Cookie: `HttpOnly`, `SameSite=Lax`; over https also `Secure` and the `__Host-` prefix. Absolute expiry (`SESSION_TTL_HOURS`, default 24). Logout deletes the session on the server. |
+| **Sign-in cannot be hijacked** | `GET /auth/login` makes a random `state` and keeps it in a short-lived `HttpOnly` cookie; `GET /auth/callback` compares it in constant time and refuses the attempt, *before* contacting GitHub, if it is missing or different. It is single use. The browser is only ever sent to GitHub, and afterwards to `WEB_APP_URL`: no redirect target is taken from the request. |
+| **No cross-site requests** | A cookie is attached to any request to this site, including ones started by another site's page. Every state-changing request must carry an `Origin` header naming the web app or the API itself; anything else, and a missing `Origin`, is `403` before any lookup. CORS allows credentials only for the origins in `CORS_ALLOWED_ORIGINS`, never `*`. |
+| **Input from GitHub is untrusted** | The account id, username, name and avatar address are validated before use. Error messages are fixed sentences: they never contain a token, a code, or GitHub's own words. |
+| **Secrets in logs** | The redactor knows GitHub's OAuth token shapes (`gho_`, `ghu_`, `ghs_`, `ghr_`) and the configured client secret, encryption key and Gemini key. |
+
+**Scope.** The default `GITHUB_OAUTH_SCOPE=public_repo` lets the agent open pull requests on **public**
+repositories only. Set `repo` to allow private ones; that gives the agent full read and write access to every
+private repository of every user who signs in, so grant it deliberately.
+
+**Cookies and sites.** `SameSite=Lax` cookies are sent on requests the browser considers *same-site*. The web
+app and the API must therefore share a site: use `localhost` for both in development
+(`http://localhost:5173` and `http://localhost:8000`, not `127.0.0.1`), and in production either one origin
+behind a reverse proxy or two sub-domains of the same domain.
+
+**Residual risks.** Sign-in does not by itself make the server safe to expose: it still runs the repository's
+tests in Docker on behalf of anyone who can sign in, can be flooded with runs, and has no user allowlist or
+quota (TASK-023). Anyone with a GitHub account can sign in. A stolen session cookie (for example from a user's
+own infected machine) acts as that user until it expires or they sign out. Revoke access at any time from
+GitHub: Settings, Applications, Authorized OAuth Apps.
+
+---
+
 ## 3. Secret & Prompt Injection Protections
 
 - **No Secrets in Containers:** Never pass `GITHUB_TOKEN`, LLM API keys, or `.env` files into the Docker sandbox environment.

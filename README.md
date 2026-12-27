@@ -153,6 +153,49 @@ Checks for the UI: `npm run lint`, `npm run typecheck`, `npm test`, `npm run bui
 
 ---
 
+## Letting several people sign in with GitHub
+
+By default there is no login: one person on one machine, using the `GITHUB_TOKEN` in `.env`. To let other people
+use the agent **with their own GitHub accounts** (their pull requests, their repositories, their runs, invisible to
+each other), turn on sign-in. Read `SECURITY.md` section 2a first.
+
+1. **Create a GitHub OAuth App** (only you can do this): GitHub, Settings, Developer settings, OAuth Apps,
+   **New OAuth App**.
+   - Homepage URL: `http://localhost:5173`
+   - Authorization callback URL: `http://localhost:8000/auth/callback`
+   - Register it, copy the **Client ID**, then **Generate a new client secret** and copy it at once (GitHub shows
+     it only once). Never paste the secret anywhere except your `.env`.
+2. **Make an encryption key** for storing users' GitHub tokens:
+   ```bash
+   python -c "from issue_solver.core.crypto import generate_key; print(generate_key())"
+   ```
+   Keep it safe: if it is lost or changed, every user simply signs in again.
+3. **Add to `.env`** (see `.env.example`):
+   ```
+   AUTH_MODE=github
+   GITHUB_OAUTH_CLIENT_ID=<client id>
+   GITHUB_OAUTH_CLIENT_SECRET=<client secret>
+   OAUTH_REDIRECT_URL=http://localhost:8000/auth/callback
+   TOKEN_ENCRYPTION_KEY=<the key from step 2>
+   WEB_APP_URL=http://localhost:5173
+   ```
+   `GITHUB_OAUTH_SCOPE` defaults to `public_repo` (pull requests on public repositories). Set `repo` to allow
+   private ones; that gives the agent full access to every private repository of every user who signs in.
+4. Apply the database change and restart the API: `alembic upgrade head`, then start `uvicorn` as before. The server
+   refuses to start, and says what is missing, if any value above is absent or invalid.
+5. **Use `localhost`, not `127.0.0.1`,** for both the web app and the API (`http://localhost:5173`,
+   `http://localhost:8000`). Browsers only send the sign-in cookie between pages of the same site.
+6. Open <http://localhost:8000/auth/login>, allow access on GitHub, and you are signed in. Check with
+   <http://localhost:8000/auth/me>. The API page <http://localhost:8000/docs> now works as you.
+
+> **The web UI has no login screen yet** (it comes with the next task), so in `github` mode the UI shows "Not signed
+> in" errors. Until then use the API page above, or keep `AUTH_MODE=local` for the UI.
+
+In `github` mode a run always uses the token of the person who started it, never your `GITHUB_TOKEN`; the reviewer
+recorded with an approval is the signed-in account; and nobody can see or change another person's run.
+
+---
+
 ## Safety Guarantee
 
 > **Human-in-the-Loop Enforcement:** The agent is strictly prohibited from merging Pull Requests, pushing directly to `main`, or bypassing branch protection rules. Every PR requires human review and passing GitHub Actions CI checks.

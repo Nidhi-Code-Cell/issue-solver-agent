@@ -10,10 +10,11 @@ from issue_solver.core.config import Settings
 
 REDACTED = "***REDACTED***"
 
-# Token shapes: GitHub classic (ghp_), fine-grained (github_pat_), OpenAI/Anthropic (sk-, sk-ant-).
+# Token shapes: GitHub classic (ghp_), fine-grained (github_pat_), the OAuth family (gho_ for a
+# user, ghu_, ghs_, ghr_), OpenAI/Anthropic (sk-, sk-ant-).
 _TOKEN_PATTERNS = (
     re.compile(r"github_pat_[A-Za-z0-9_]+"),
-    re.compile(r"ghp_[A-Za-z0-9_]+"),
+    re.compile(r"gh[pousr]_[A-Za-z0-9_]+"),
     re.compile(r"sk-[A-Za-z0-9_\-]+"),
 )
 
@@ -85,7 +86,14 @@ class JsonFormatter(logging.Formatter):
 
 
 def _collect_secrets(settings: Settings) -> list[str]:
-    candidates = (settings.github_token, settings.anthropic_api_key, settings.openai_api_key)
+    candidates = (
+        settings.github_token,
+        settings.anthropic_api_key,
+        settings.openai_api_key,
+        settings.gemini_api_key,
+        settings.github_oauth_client_secret,
+        settings.token_encryption_key,
+    )
     return [secret.get_secret_value() for secret in candidates if secret is not None]
 
 
