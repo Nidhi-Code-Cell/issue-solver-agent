@@ -1,4 +1,24 @@
-import type { RunDetail, RunEvent, RunSummary } from "../api/types";
+import type { Me, RunDetail, RunEvent, RunSummary } from "../api/types";
+
+/** What ``GET /auth/me`` says on a server without sign-in. */
+export const LOCAL_ME: Me = { mode: "local", authenticated: true, user: null };
+
+/** A server that needs sign-in, and a browser that has none. */
+export const SIGNED_OUT_ME: Me = { mode: "github", authenticated: false, user: null };
+
+/** A server that needs sign-in, and a browser that has a session. */
+export function signedInMe(login = "octocat", overrides: Partial<Me["user"] & object> = {}): Me {
+  return {
+    mode: "github",
+    authenticated: true,
+    user: {
+      login,
+      name: "The Octocat",
+      avatar_url: "https://avatars.githubusercontent.com/u/583231?v=4",
+      ...overrides,
+    },
+  };
+}
 
 export function makeSummary(overrides: Partial<RunSummary> = {}): RunSummary {
   return {

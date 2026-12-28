@@ -96,6 +96,17 @@ quota (TASK-023). Anyone with a GitHub account can sign in. A stolen session coo
 own infected machine) acts as that user until it expires or they sign out. Revoke access at any time from
 GitHub: Settings, Applications, Authorized OAuth Apps.
 
+### 2b. Running the API in a container (`docker-compose.yml`)
+
+| Concern | What is done | What remains |
+| :--- | :--- | :--- |
+| **The Docker socket** | The API container mounts `/var/run/docker.sock` to start test containers. Whoever controls the socket controls Docker, which is root on the host. The compose file and `DEPLOYMENT.md` say so in plain words. | A flaw in the API (not in the tested code) would give root on the host. Replacing the raw socket with a restricted proxy, or tests on a separate machine, is TASK-023. Until then: a trusted machine only. |
+| **Exposure** | Every published port is bound to `127.0.0.1`. The database is not published at all. | Reaching it from other machines needs a reverse proxy with https, after TASK-023. |
+| **Secrets** | `.env` is excluded from every build (`.dockerignore`); settings reach the API as environment variables when it starts; no image has a secret in a layer; the compose file holds no secret value (required ones are `${VARIABLE:?}`). The test containers still get no environment. | Docker `inspect` shows the API's environment to anyone with Docker access. |
+| **Privileges** | `api` and `web` run as non-root users, with a read-only root filesystem, `cap_drop: ALL` and `no-new-privileges`. | The API user is in the socket's group, which is the risk above. |
+| **Bind-mount path** | `SANDBOX_HOST_WORKSPACE_ROOT` makes the runner mount the run's folder by its *host* path; only the run's own folder name is taken from inside the container, after the single-directory check. | The setting is trusted configuration, validated as a plain absolute path with no `..`. |
+| **Database** | A password from `.env` (`${POSTGRES_PASSWORD:?}`), a named volume, the migrations tested on a real PostgreSQL. | Backups are the operator's job (`DEPLOYMENT.md`). |
+
 ---
 
 ## 3. Secret & Prompt Injection Protections

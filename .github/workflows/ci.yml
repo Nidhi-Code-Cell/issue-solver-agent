@@ -11,6 +11,24 @@ jobs:
     name: Lint, Typecheck & Test
     runs-on: ubuntu-latest
 
+    # A real PostgreSQL, so the migrations and the checkpointer are tested on the database a
+    # deployment uses (they were only ever run on SQLite before). Tests skip without TEST_POSTGRES_URL.
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: ci-only-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      TEST_POSTGRES_URL: postgresql+psycopg://postgres:ci-only-password@localhost:5432/postgres
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -70,3 +88,34 @@ jobs:
 
       - name: Build
         run: npm run build
+
+  containers:
+    name: Container images (build, compose file)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Builds only; nothing is pushed or run. A broken Dockerfile line otherwise shows up on the
+      # first `docker compose up` of whoever pulls the change.
+      - name: Build the API image
+        run: docker build -f docker/api/Dockerfile -t issue-solver-api:ci .
+
+      - name: Build the web image
+        run: docker build -f docker/web/Dockerfile -t issue-solver-web:ci .
+
+      - name: Build the sandbox image
+        run: docker build -t issue-solver-sandbox:ci docker/sandbox
+
+      - name: The API image starts as a non-root user and can load the application
+        run: |
+          docker run --rm --entrypoint python issue-solver-api:ci -c \
+            "import os, issue_solver.api.main as m; assert os.getuid() != 0; print('uid', os.getuid())"
+
+      - name: Validate the compose file
+        run: |
+          # A throwaway .env, only so that the required variables resolve.
+          printf 'POSTGRES_PASSWORD=ci-only\nWORKSPACE_HOST_DIR=/tmp\n' > .env
+          docker compose config --quiet
+          rm .env

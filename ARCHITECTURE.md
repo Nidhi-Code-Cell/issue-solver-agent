@@ -68,6 +68,27 @@ public API (`API_CONTRACTS.md`), runs on its own origin, and is allowed through 
 and the UI repeats the cheap checks only to point at the field early. It polls (every 4 s while a run is
 working, 15 s otherwise, nothing while the tab is hidden) instead of keeping a socket open.
 
+On start it asks `GET /auth/me` once. `local` mode means no login and nothing extra on screen; `github` mode
+shows either the login screen (a plain link to `/auth/login`, because the API answers with a redirect to
+GitHub) or the app with a user menu. Any `401` from a run call asks `/auth/me` again, so a session that ends
+while a page is open returns to the login screen instead of leaving error banners. The client sends the
+session cookie (`credentials: "include"`); the API therefore names the allowed origins and never uses `*`.
+
+### Deployment (`docker-compose.yml`)
+
+```text
+ browser --> web  (nginx, static build, :5173)        browser --> api (uvicorn, :8000) --> db (PostgreSQL)
+                                                                         |
+                                                                         +--> Docker socket --> test containers
+```
+
+`docker compose up --build` starts four services. `db` is PostgreSQL and is not published. `sandbox-image`
+builds `issue-solver-sandbox:latest` once and exits. `api` waits for a healthy `db`, applies
+`alembic upgrade head`, then runs uvicorn. `web` serves the build. Ports are published on `127.0.0.1` only.
+The API starts test containers through the host's Docker daemon, which resolves a bind-mount source on the
+*host*; `SANDBOX_HOST_WORKSPACE_ROOT` tells the runner where `WORKSPACE_ROOT` really is. See `DEPLOYMENT.md`
+and the Docker socket paragraph in `SECURITY.md`.
+
 ## 4. LangGraph Workflow State Machine
 
 ```text

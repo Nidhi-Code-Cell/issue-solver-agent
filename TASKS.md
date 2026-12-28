@@ -314,7 +314,7 @@ executes.
   - `solve_runs.user_id`: every run endpoint is scoped to the signed-in user, and another user's run answers `404` exactly like a missing one. Not signed in is `401`; `/health` stays public.
   - **A signed-in user's run only ever uses that user's token.** In `github` mode the operator's `GITHUB_TOKEN` is never used for a run, and a run without a usable user token fails with a clear "sign in again" message.
   - The reviewer recorded for an approval is the signed-in account, whatever the request body says, so the audit trail cannot be spoofed.
-  - CSRF defence for cookie-authenticated unsafe requests: the `Origin` header must be present and be an allowed origin; otherwise `403`. CORS answers with credentials only in `github` mode and only for the named origins.
+  - CSRF defence for cookie-authenticated unsafe requests: the `Origin` header must be present and be an allowed origin; otherwise `403`. CORS answers with credentials for the named origins only, never `*` (TASK-022: in both modes, because the web app cannot know the mode before it asks `/auth/me`; in `local` mode no cookie means anything, so it grants nothing).
 - **Out of scope (TASK-022 and TASK-023):** the login screen and user menu, Docker Compose and PostgreSQL, rate limits, quotas and a user allowlist.
 - **Expected Files:** `src/issue_solver/core/crypto.py`, `src/issue_solver/github/oauth.py`, `src/issue_solver/db/auth_repository.py`, `src/issue_solver/api/auth.py`, `src/issue_solver/api/routes/auth.py`, `alembic/versions/0003_users_sessions.py`, plus changes to config, models, repository, schemas, dependencies, executor, `main.py` and `routes/runs.py`.
 - **Dependencies:** `TASK-018`
@@ -329,8 +329,26 @@ executes.
 
 ### `TASK-022`: Login UI, PostgreSQL & Docker Compose
 - **Objective:** One command starts the whole product for several users.
-- **What to Implement:** login screen and user menu in `web/`; `Dockerfile` for the API and for the web build (static server); `docker-compose.yml` (api, web, PostgreSQL, volumes), migrations applied on start, health checks, `.env` template for deployment; deployment guide.
+- **What to Implement:**
+  - **Login in `web/`.** The app asks `GET /auth/me` once at start. In `local` mode nothing changes (no menu, no login). In `github` mode a signed-out visitor sees a "Sign in with GitHub" screen (a full-page navigation to `/auth/login`, never a `fetch`), and a signed-in one sees a user menu (avatar, name, login, **Sign out**). The `?login_error=` codes from the callback (`access_denied`, `invalid_state`, `github_error`) are explained in plain words and removed from the address bar. A `401` from any run call (an expired session) returns the user to the login screen. If `/auth/me` cannot be reached the page says so, with a retry, instead of showing a login screen. The API client sends cookies (`credentials: "include"`) and has a distinct `unauthorized` error. The approval box says "Approving as @login" in `github` mode, because the server ignores any name typed there.
+  - **Default API address** is `http://localhost:8000` (was `127.0.0.1`): a session cookie set for one host is not sent to the other, so sign-in could not work with the old default.
+  - **`SANDBOX_HOST_WORKSPACE_ROOT`** (optional). Test containers are started through the Docker daemon, which resolves a bind-mount source on the *host*. When the API itself runs in a container its workspace path means nothing to the daemon, so this setting says where `WORKSPACE_ROOT` lives on the host. Unset (the default) changes nothing.
+  - **Images:** `docker/api/Dockerfile` (Python 3.12, git, non-root, no secrets in layers) and `docker/web/Dockerfile` (Vite build, then non-root nginx with a single-page-app fallback; `VITE_API_BASE_URL` is a build argument because Vite bakes it in).
+  - **`docker-compose.yml`:** `db` (PostgreSQL, never published), `sandbox-image` (builds `issue-solver-sandbox:latest` once), `api` (waits for a healthy database, runs `alembic upgrade head`, then uvicorn), `web`. Ports are published on `127.0.0.1` only. Named volumes for the database; a host folder for workspaces. Health checks on `db`, `api` and `web`. Required secrets use `${VAR:?message}` so a missing one stops `up` with a clear message.
+  - **PostgreSQL is tested, not assumed:** the migrations run against a real PostgreSQL in CI (`TEST_POSTGRES_URL`) and in a compose run, and the schema they build is compared with the models.
+  - **Docs:** `DEPLOYMENT.md` (step by step, including OAuth App settings, the Docker-socket warning and how to upgrade), `.env.example` section, `SECURITY.md`, `ARCHITECTURE.md`, `README.md`.
+- **Out of scope (TASK-023):** rate limits, quotas, allowlist, request size limits, security headers, and a real answer to the Docker socket. The compose file mounts the socket and says so plainly; it is for a trusted machine, not the open internet.
+- **Expected Files:** `web/src/{auth,components,pages,api}/**`, `web/src/App.tsx`, `docker/api/Dockerfile`, `docker/api/entrypoint.sh`, `docker/web/{Dockerfile,nginx.conf}`, `docker-compose.yml`, `.dockerignore`, `.gitattributes`, `DEPLOYMENT.md`, `src/issue_solver/core/config.py`, `src/issue_solver/sandbox/runner.py`, `.github/workflows/ci.yml`
 - **Dependencies:** `TASK-021`
+- **Needs from the operator:** nothing new for local use. For a deployment: a `.env` with `POSTGRES_PASSWORD`, `WORKSPACE_HOST_DIR` (an absolute folder), and the sign-in settings from TASK-021.
+- **Acceptance Criteria:**
+  - `docker compose up --build` on a machine with Docker and a valid `.env` brings up a working app at `http://localhost:5173`; migrations are applied on start and re-running is harmless.
+  - The sandbox mounts the run's real folder when the API runs in a container (not an empty one).
+  - In `github` mode a signed-out visitor cannot see a run screen; signing out returns to the login screen; an expired session does too.
+  - Local mode looks and behaves as before.
+  - The database port is not reachable from the host; no published port is bound to anything but `127.0.0.1`; no secret is in an image layer or in `docker-compose.yml`.
+- **Tests Required:** Python: the host-path translation (including a Windows-style host path), its validation, the Dockerfiles and compose file (static rules), migrations on PostgreSQL (when `TEST_POSTGRES_URL` is set). Web: client (`credentials`, `401`, `getMe`, `logout`), auth state and gate, login screen and every error code, user menu, sign-out, expired session, `/auth/me` unreachable, approval box identity.
+- **Definition of Done:** all gates pass in CI (including PostgreSQL), and the compose stack was started for real and checked.
 
 ### `TASK-023`: Hardening Before Public Exposure
 - **Objective:** Make it safe enough to put on the internet.

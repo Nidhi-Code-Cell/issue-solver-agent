@@ -1,0 +1,31 @@
+# What never goes into a Docker build, so a secret cannot end up in an image layer.
+# Both images are built from the repository root.
+
+# Secrets and local settings. docker-compose.yml passes settings in when the container starts.
+.env
+.env.*
+!.env.example
+
+# Version control and tooling
+.git
+.github
+.kiro
+.venv
+venv
+.mypy_cache
+.pytest_cache
+.ruff_cache
+.coverage
+__pycache__
+*.pyc
+
+# Local data, clones of other people's repositories, and dependencies
+data
+workspaces
+web/node_modules
+web/dist
+
+# Not needed to build or run either image
+tests
+*.md
+!README.md

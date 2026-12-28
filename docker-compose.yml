@@ -1,0 +1,104 @@
+# Issue Solver: the whole product with one command.   docker compose up --build
+# Read DEPLOYMENT.md first. It lists what .env needs and what to know about the Docker socket.
+#
+#   web            http://localhost:5173   the browser app
+#   api            http://localhost:8000   the API (and /docs)
+#   db             PostgreSQL; reachable only from the api container, never from outside
+#   sandbox-image  builds issue-solver-sandbox:latest once, then exits
+#
+# Ports are published on 127.0.0.1 only, so this machine can reach them and the network cannot.
+name: issue-solver
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: issue_solver
+      POSTGRES_DB: issue_solver
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (see DEPLOYMENT.md)}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U issue_solver -d issue_solver"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    # No "ports": the database is not published. Only containers on this project's network see it.
+
+  # Builds the image the agent runs repository tests in. The API never builds or pulls images
+  # itself, so it must exist before the first run. This service builds it and stops.
+  sandbox-image:
+    build:
+      context: ./docker/sandbox
+    image: issue-solver-sandbox:latest
+    command: ["true"]
+    restart: "no"
+    network_mode: none
+    read_only: true
+
+  api:
+    build:
+      context: .
+      dockerfile: docker/api/Dockerfile
+    image: issue-solver-api:local
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      sandbox-image:
+        condition: service_completed_successfully
+    # Your secrets and settings (GEMINI_API_KEY, AUTH_MODE, the sign-in settings, ...).
+    env_file:
+      - .env
+    # These win over .env, because they only make sense inside this stack.
+    environment:
+      DATABASE_URL: postgresql+psycopg://issue_solver:${POSTGRES_PASSWORD}@db:5432/issue_solver
+      WORKSPACE_ROOT: /workspaces
+      # Where that folder is on the Docker host, which is what the daemon needs for test containers.
+      SANDBOX_HOST_WORKSPACE_ROOT: ${WORKSPACE_HOST_DIR:?Set WORKSPACE_HOST_DIR in .env (see DEPLOYMENT.md)}
+    volumes:
+      - type: bind
+        source: ${WORKSPACE_HOST_DIR}
+        target: /workspaces
+        bind:
+          create_host_path: false # Linux: stops with an error if you forgot to create it (see DEPLOYMENT.md)
+      # DANGER: this lets the API start containers, and so act as root on this machine. See the
+      # "Docker socket" section of DEPLOYMENT.md before using this anywhere but a machine you trust.
+      - /var/run/docker.sock:/var/run/docker.sock
+    # The folder above belongs to you on the host, so the API runs as the same numbers.
+    user: "${APP_UID:-10002}:${APP_GID:-10002}"
+    # Lets that user open the Docker socket. On Linux use the group of /var/run/docker.sock.
+    group_add:
+      - "${DOCKER_GID:-0}"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  web:
+    build:
+      context: .
+      dockerfile: docker/web/Dockerfile
+      args:
+        # The address the BROWSER uses for the API. Baked into the build.
+        VITE_API_BASE_URL: ${PUBLIC_API_URL:-http://localhost:8000}
+    image: issue-solver-web:local
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:5173:8080"
+
+volumes:
+  pgdata:

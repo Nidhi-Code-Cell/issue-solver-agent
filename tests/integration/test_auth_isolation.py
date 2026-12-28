@@ -380,7 +380,10 @@ class TestCorsWithSignIn:
             != "*"
         )
 
-    def test_in_local_mode_cookies_are_not_part_of_cors(self, make_api: Any) -> None:
+    def test_in_local_mode_the_origin_list_is_still_the_only_gate(self, make_api: Any) -> None:
         api = make_api()
-        response = api.client.get("/api/v1/runs", headers={"Origin": "http://localhost:5173"})
-        assert "access-control-allow-credentials" not in response.headers
+        named = api.client.get("/api/v1/runs", headers={"Origin": "http://localhost:5173"})
+        other = api.client.get("/api/v1/runs", headers={"Origin": "https://evil.example"})
+        assert named.headers["access-control-allow-origin"] == "http://localhost:5173"
+        assert named.headers["access-control-allow-origin"] != "*"
+        assert "access-control-allow-origin" not in other.headers

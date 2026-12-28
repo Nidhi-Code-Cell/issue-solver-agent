@@ -19,6 +19,21 @@ _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "[::1]"})
 # GitHub OAuth scopes are lower-case words, ``:`` and ``_``, separated by spaces or commas.
 _SCOPE = re.compile(r"[a-z:_]+(?:[ ,]+[a-z:_]+)*")
 CALLBACK_PATH = "/auth/callback"
+# A folder on the Docker host: absolute on Linux/macOS ("/srv/work") or Windows ("C:\work").
+_HOST_PATH = re.compile(r"(?:/|[A-Za-z]:[\\/])[^\x00\r\n]+")
+
+
+def _check_host_directory(value: str, name: str) -> str:
+    """A plain, absolute folder path, written the way the Docker host writes it."""
+    path = value.strip()
+    if _HOST_PATH.fullmatch(path) is None:
+        raise ValueError(f"{name} must be an absolute folder path such as /srv/issue-solver")
+    if ".." in re.split(r"[\\/]+", path):
+        raise ValueError(f"{name} must not contain '..'")
+    trimmed = path.rstrip("/\\")
+    if not trimmed or re.fullmatch(r"[A-Za-z]:", trimmed):
+        raise ValueError(f"{name} must be a folder, not the root of a drive")
+    return trimmed
 
 
 def _check_url(value: str, name: str) -> str:
@@ -77,6 +92,10 @@ class Settings(BaseSettings):
     sandbox_setup_mem_limit: str = "1g"
     # Comma-separated extra images a run may choose (the default image is always allowed).
     allowed_sandbox_images: str = ""
+    # Where WORKSPACE_ROOT is on the machine that runs Docker, if that differs from where this
+    # process sees it. Needed when the API itself runs in a container: the Docker daemon resolves
+    # a bind-mount source on the host, so the path inside the API container means nothing to it.
+    sandbox_host_workspace_root: str | None = None
 
     # Web UI: browser origins allowed to call the API (comma separated). "*" is refused: it
     # would let any website you visit drive this API, and it cannot be combined with sign-in.
@@ -116,6 +135,7 @@ class Settings(BaseSettings):
         "github_oauth_client_secret",
         "oauth_redirect_url",
         "token_encryption_key",
+        "sandbox_host_workspace_root",
         mode="before",
     )
     @classmethod
@@ -124,6 +144,13 @@ class Settings(BaseSettings):
         if isinstance(value, str) and not value.strip():
             return None
         return value
+
+    @field_validator("sandbox_host_workspace_root")
+    @classmethod
+    def _host_root_must_be_a_folder(cls, value: str | None) -> str | None:
+        return (
+            None if value is None else _check_host_directory(value, "SANDBOX_HOST_WORKSPACE_ROOT")
+        )
 
     @field_validator("github_oauth_scope")
     @classmethod

@@ -3,20 +3,31 @@ import type {
   CreateRunRequest,
   Decision,
   DecisionResult,
+  Me,
   RunCreated,
   RunDetail,
   RunEvents,
   RunList,
 } from "./types";
 
-export const DEFAULT_API_BASE_URL = "http://127.0.0.1:8000";
+/**
+ * "localhost", not "127.0.0.1": with sign-in on, the session cookie belongs to the host the API is
+ * reached by, and a browser treats the two names as different sites and would not send it.
+ */
+export const DEFAULT_API_BASE_URL = "http://localhost:8000";
 
 export function apiBaseUrl(): string {
   const configured = import.meta.env.VITE_API_BASE_URL as string | undefined;
   return (configured?.trim() || DEFAULT_API_BASE_URL).replace(/\/+$/, "");
 }
 
-export type ApiErrorKind = "network" | "validation" | "not_found" | "conflict" | "server";
+export type ApiErrorKind =
+  | "network"
+  | "validation"
+  | "not_found"
+  | "conflict"
+  | "unauthorized"
+  | "server";
 
 /** Everything that can go wrong talking to the API, in one type the screens can show. */
 export class ApiError extends Error {
@@ -82,10 +93,26 @@ function detailText(body: unknown): string | null {
   return null;
 }
 
+type UnauthorizedListener = () => void;
+const unauthorizedListeners = new Set<UnauthorizedListener>();
+
+/**
+ * Be told whenever the API says the user is not signed in (for example the session expired while
+ * a page was open). Returns a function that stops listening.
+ */
+export function onUnauthorized(listener: UnauthorizedListener): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response;
   try {
     response = await fetch(`${apiBaseUrl()}${path}`, {
+      // Send the session cookie to the API (a different origin than this page).
+      credentials: "include",
       ...init,
       headers: { Accept: "application/json", ...(init?.headers ?? {}) },
     });
@@ -102,6 +129,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
   const detail = detailText(body);
   switch (response.status) {
+    case 401:
+      unauthorizedListeners.forEach((listener) => listener());
+      throw new ApiError("unauthorized", "You are not signed in. Sign in to continue.", 401);
     case 404:
       throw new ApiError("not_found", detail ?? "Not found.", 404);
     case 409:
@@ -162,4 +192,22 @@ export function decideRun(runId: string, decision: Decision): Promise<DecisionRe
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(decision),
   });
+}
+
+/** Who is signed in. Answers (never an error) in both modes; ``authenticated`` says what to show. */
+export function getMe(signal?: AbortSignal): Promise<Me> {
+  return request<Me>("/auth/me", { signal });
+}
+
+/** End this browser's session on the server. */
+export function signOut(): Promise<{ signed_out: boolean }> {
+  return request<{ signed_out: boolean }>("/auth/logout", { method: "POST" });
+}
+
+/**
+ * Where "Sign in with GitHub" goes. It must be a full-page navigation: the API answers with a
+ * redirect to GitHub, which a background request could not follow on the user's behalf.
+ */
+export function loginUrl(): string {
+  return `${apiBaseUrl()}/auth/login`;
 }

@@ -1,5 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, apiBaseUrl, cancelRun, createRun, decideRun, getEvents, getRun, listRuns } from "./client";
+import {
+  ApiError,
+  apiBaseUrl,
+  cancelRun,
+  createRun,
+  decideRun,
+  getEvents,
+  getMe,
+  getRun,
+  listRuns,
+  loginUrl,
+  onUnauthorized,
+  signOut,
+} from "./client";
 
 function respond(status: number, body: unknown): Response {
   return new Response(typeof body === "string" ? body : JSON.stringify(body), {
@@ -33,7 +46,7 @@ async function failure(promise: Promise<unknown>): Promise<ApiError> {
 describe("apiBaseUrl", () => {
   it("defaults to the local API", () => {
     vi.stubEnv("VITE_API_BASE_URL", "");
-    expect(apiBaseUrl()).toBe("http://127.0.0.1:8000");
+    expect(apiBaseUrl()).toBe("http://localhost:8000");
   });
 
   it("uses the configured address and drops trailing slashes", () => {
@@ -46,14 +59,14 @@ describe("requests", () => {
   it("lists runs with a limit and offset", async () => {
     fetchMock.mockResolvedValue(respond(200, { items: [], total: 0 }));
     await listRuns({ limit: 10, offset: 20 });
-    expect(String(fetchMock.mock.calls[0]?.[0])).toBe("http://127.0.0.1:8000/api/v1/runs?limit=10&offset=20");
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe("http://localhost:8000/api/v1/runs?limit=10&offset=20");
   });
 
   it("posts the run as JSON", async () => {
     fetchMock.mockResolvedValue(respond(202, { run_id: "r1", status: "queued" }));
     const created = await createRun({ repo_url: "https://github.com/a/b", issue_number: 3 });
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe("http://127.0.0.1:8000/api/v1/runs");
+    expect(url).toBe("http://localhost:8000/api/v1/runs");
     expect(init.method).toBe("POST");
     expect(new Headers(init.headers).get("Content-Type")).toBe("application/json");
     expect(JSON.parse(init.body as string)).toEqual({ repo_url: "https://github.com/a/b", issue_number: 3 });
@@ -69,7 +82,7 @@ describe("requests", () => {
   it("reads the event log of a run", async () => {
     fetchMock.mockResolvedValue(respond(200, { run_id: "r1", events: [{ id: 1 }] }));
     const log = await getEvents("r1");
-    expect(String(fetchMock.mock.calls[0]?.[0])).toBe("http://127.0.0.1:8000/api/v1/runs/r1/events");
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe("http://localhost:8000/api/v1/runs/r1/events");
     expect(log.events).toHaveLength(1);
   });
 
@@ -77,7 +90,7 @@ describe("requests", () => {
     fetchMock.mockResolvedValue(respond(200, { run_id: "r1", status: "cancelled" }));
     const result = await cancelRun("r/1");
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe("http://127.0.0.1:8000/api/v1/runs/r%2F1/cancel");
+    expect(url).toBe("http://localhost:8000/api/v1/runs/r%2F1/cancel");
     expect(init.method).toBe("POST");
     expect(init.body).toBeUndefined();
     expect(result.status).toBe("cancelled");
@@ -98,7 +111,7 @@ describe("errors", () => {
     fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
     const error = await failure(listRuns());
     expect(error.kind).toBe("network");
-    expect(error.message).toContain("http://127.0.0.1:8000");
+    expect(error.message).toContain("http://localhost:8000");
   });
 
   it("lets an aborted request through untouched (not an API failure)", async () => {
@@ -179,7 +192,7 @@ describe("decideRun", () => {
     const answer = await decideRun("r/1", { approved: true, reviewer: "alice", comment: "ok" });
 
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe("http://127.0.0.1:8000/api/v1/runs/r%2F1/approve");
+    expect(url).toBe("http://localhost:8000/api/v1/runs/r%2F1/approve");
     expect(init.method).toBe("POST");
     expect(new Headers(init.headers).get("Content-Type")).toBe("application/json");
     expect(JSON.parse(init.body as string)).toEqual({ approved: true, reviewer: "alice", comment: "ok" });
@@ -218,5 +231,88 @@ describe("decideRun", () => {
   it("reports a lost connection as a network error", async () => {
     fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
     expect((await failure(decideRun("r1", { approved: true, reviewer: "alice" }))).kind).toBe("network");
+  });
+});
+
+describe("sign-in support", () => {
+  it("sends the session cookie with every request", async () => {
+    fetchMock.mockResolvedValue(respond(200, { items: [], total: 0 }));
+    await listRuns();
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(init.credentials).toBe("include");
+  });
+
+  it("sends it on a request that changes data too, and keeps the other options", async () => {
+    fetchMock.mockResolvedValue(respond(200, { run_id: "r1", status: "cancelled" }));
+    await cancelRun("r1");
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(init.credentials).toBe("include");
+    expect(init.method).toBe("POST");
+  });
+
+  it("reads who is signed in from /auth/me", async () => {
+    const me = { mode: "github", authenticated: true, user: { login: "octocat", name: null, avatar_url: null } };
+    fetchMock.mockResolvedValue(respond(200, me));
+    await expect(getMe()).resolves.toEqual(me);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe("http://localhost:8000/auth/me");
+  });
+
+  it("signs out with a POST to /auth/logout", async () => {
+    fetchMock.mockResolvedValue(respond(200, { signed_out: true }));
+    await expect(signOut()).resolves.toEqual({ signed_out: true });
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("http://localhost:8000/auth/logout");
+    expect(init.method).toBe("POST");
+    expect(init.credentials).toBe("include");
+  });
+
+  it("points the sign-in link at the API, which redirects to GitHub", () => {
+    vi.stubEnv("VITE_API_BASE_URL", "https://agent.example.com/");
+    expect(loginUrl()).toBe("https://agent.example.com/auth/login");
+  });
+
+  it("calls a 401 'unauthorized' and says so in plain words", async () => {
+    fetchMock.mockResolvedValue(respond(401, { detail: "Not signed in" }));
+    const error = await failure(listRuns());
+    expect(error.kind).toBe("unauthorized");
+    expect(error.status).toBe(401);
+    expect(error.message).toMatch(/not signed in/i);
+  });
+
+  it("tells every listener about a 401, and stops once one has unsubscribed", async () => {
+    fetchMock.mockResolvedValue(respond(401, { detail: "Not signed in" }));
+    const first = vi.fn();
+    const second = vi.fn();
+    const stopFirst = onUnauthorized(first);
+    const stopSecond = onUnauthorized(second);
+
+    await failure(listRuns());
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledTimes(1);
+
+    stopFirst();
+    await failure(listRuns());
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledTimes(2);
+    stopSecond();
+  });
+
+  it("does not call listeners for other failures", async () => {
+    const listener = vi.fn();
+    const stop = onUnauthorized(listener);
+    for (const status of [403, 404, 409, 500]) {
+      fetchMock.mockResolvedValueOnce(respond(status, { detail: "no" }));
+      await failure(listRuns());
+    }
+    stop();
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it("keeps the server's wording for a refused cross-site request (403)", async () => {
+    fetchMock.mockResolvedValue(respond(403, { detail: "This request did not come from the web app." }));
+    const error = await failure(cancelRun("r1"));
+    expect(error.kind).toBe("server");
+    expect(error.status).toBe(403);
+    expect(error.message).toBe("This request did not come from the web app.");
   });
 });

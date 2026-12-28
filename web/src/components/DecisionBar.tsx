@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { ApiError, decideRun } from "../api/client";
 import type { RunDetail } from "../api/types";
+import { useAuth } from "../auth/AuthContext";
 import {
   MAX_REVIEWER_CHARS,
   loadReviewer,
@@ -31,7 +32,12 @@ function branchPreview(run: RunDetail): string {
 
 /** Approve or reject a patch. Sticks to the bottom of the screen while the page is scrolled. */
 export function DecisionBar({ run, onDecided }: Props) {
-  const [reviewer, setReviewer] = useState(loadReviewer);
+  const { state: auth } = useAuth();
+  // With sign-in on, the server records the signed-in account as the reviewer whatever is sent, so
+  // the box says so instead of asking for a name that would be ignored.
+  const signedInAs = auth.status === "signed_in" ? auth.user.login : null;
+  const [typedReviewer, setReviewer] = useState(loadReviewer);
+  const reviewer = signedInAs ?? typedReviewer;
   const [comment, setComment] = useState("");
   const [errors, setErrors] = useState<DecisionErrors>({});
   const [mode, setMode] = useState<Mode>("idle");
@@ -62,7 +68,7 @@ export function DecisionBar({ run, onDecided }: Props) {
     try {
       const note = comment.trim();
       await decideRun(run.run_id, { approved, reviewer: reviewer.trim(), ...(note ? { comment: note } : {}) });
-      saveReviewer(reviewer.trim());
+      if (!signedInAs) saveReviewer(reviewer.trim());
       setMode("sent");
       onDecided();
     } catch (caught) {
@@ -102,26 +108,38 @@ export function DecisionBar({ run, onDecided }: Props) {
 
       <div className="mt-4 grid gap-4 sm:grid-cols-[14rem_1fr]">
         <div>
-          <label htmlFor="reviewer" className="block text-sm font-medium text-slate-700">
-            Your name
-          </label>
-          <input
-            id="reviewer"
-            type="text"
-            value={reviewer}
-            maxLength={MAX_REVIEWER_CHARS + 20}
-            disabled={locked || mode.startsWith("confirm")}
-            aria-invalid={Boolean(errors.reviewer)}
-            aria-describedby="reviewer-help"
-            onChange={(event) => {
-              setReviewer(event.target.value);
-              setErrors((current) => ({ ...current, reviewer: undefined }));
-            }}
-            className={INPUT}
-          />
-          <p id="reviewer-help" className={`mt-1 text-xs ${errors.reviewer ? "text-red-600" : "text-slate-500"}`}>
-            {errors.reviewer ?? "Recorded with your decision."}
-          </p>
+          {signedInAs ? (
+            <>
+              <p className="block text-sm font-medium text-slate-700">Deciding as</p>
+              <p className="mt-1 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-800">
+                Approving as @{signedInAs}
+              </p>
+              <p className="mt-1 text-xs text-slate-500">Your GitHub account is recorded with your decision.</p>
+            </>
+          ) : (
+            <>
+              <label htmlFor="reviewer" className="block text-sm font-medium text-slate-700">
+                Your name
+              </label>
+              <input
+                id="reviewer"
+                type="text"
+                value={reviewer}
+                maxLength={MAX_REVIEWER_CHARS + 20}
+                disabled={locked || mode.startsWith("confirm")}
+                aria-invalid={Boolean(errors.reviewer)}
+                aria-describedby="reviewer-help"
+                onChange={(event) => {
+                  setReviewer(event.target.value);
+                  setErrors((current) => ({ ...current, reviewer: undefined }));
+                }}
+                className={INPUT}
+              />
+              <p id="reviewer-help" className={`mt-1 text-xs ${errors.reviewer ? "text-red-600" : "text-slate-500"}`}>
+                {errors.reviewer ?? "Recorded with your decision."}
+              </p>
+            </>
+          )}
         </div>
         <div>
           <label htmlFor="comment" className="block text-sm font-medium text-slate-700">

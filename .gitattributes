@@ -1,0 +1,2 @@
+# A shell script with Windows line endings fails inside a Linux container ("not found").
+*.sh text eol=lf

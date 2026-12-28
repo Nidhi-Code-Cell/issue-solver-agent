@@ -294,6 +294,20 @@ class DockerSandboxRunner:
 
     # -- container lifecycle ------------------------------------------------------------------
 
+    def _mount_source(self, workspace: Path) -> str:
+        """The folder as the Docker daemon must name it in a bind mount.
+
+        The daemon resolves the source on *its* machine. When this process runs in a container,
+        ``SANDBOX_HOST_WORKSPACE_ROOT`` says where the workspace root really is, and only the run's
+        own folder name is taken from ``workspace``, which ``_validate_workspace`` has already
+        checked to be a single directory directly under the root.
+        """
+        host_root = self._settings.sandbox_host_workspace_root
+        if host_root is None:
+            return str(workspace)
+        separator = "\\" if "\\" in host_root else "/"
+        return f"{host_root}{separator}{workspace.name}"
+
     def _container_options(self, host_path: Path) -> dict[str, Any]:
         """The hardening from SECURITY.md. Tests assert every one of these is passed."""
         settings = self._settings
@@ -304,7 +318,7 @@ class DockerSandboxRunner:
             "environment": dict(CONTAINER_ENV),
             "labels": dict(CONTAINER_LABEL),
             # Read-only: a test must not be able to plant files (e.g. in .git) that run on the host.
-            "volumes": {str(host_path): {"bind": CONTAINER_WORKDIR, "mode": "ro"}},
+            "volumes": {self._mount_source(host_path): {"bind": CONTAINER_WORKDIR, "mode": "ro"}},
             "read_only": True,
             "tmpfs": {"/tmp": TMPFS_OPTIONS},
             "cap_drop": ["ALL"],
@@ -331,7 +345,9 @@ class DockerSandboxRunner:
         options.update(
             {
                 "user": _setup_user(),
-                "volumes": {str(host_path): {"bind": CONTAINER_WORKDIR, "mode": "rw"}},
+                "volumes": {
+                    self._mount_source(host_path): {"bind": CONTAINER_WORKDIR, "mode": "rw"}
+                },
                 "tmpfs": {"/tmp": SETUP_TMPFS_OPTIONS, GIT_DIRECTORY: GIT_MASK_OPTIONS},
                 "network_mode": "bridge",
                 "mem_limit": settings.sandbox_setup_mem_limit,
