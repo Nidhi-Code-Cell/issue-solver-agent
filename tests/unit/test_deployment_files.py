@@ -177,6 +177,12 @@ class TestNginx:
         assert 'add_header Cache-Control "no-cache";' in text
         assert "immutable" in text
 
+    def test_the_year_long_caching_header_is_never_sent_with_an_error(self) -> None:
+        """With ``always`` a 404 for a missing asset would be cached for a year by the browser."""
+        for line in _read(NGINX).splitlines():
+            if "add_header Cache-Control" in line and not line.strip().startswith("#"):
+                assert not line.rstrip().endswith("always;"), line
+
 
 # --- what stays out of the images -----------------------------------------------------------
 

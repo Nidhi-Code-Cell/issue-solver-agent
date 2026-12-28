@@ -19,6 +19,11 @@ const MESSAGES = new Map<string, string>([
       "tab or browser. Please start again.",
   ],
   ["github_error", "GitHub could not complete the sign-in. Please try again in a moment."],
+  [
+    "not_allowed",
+    "This GitHub account is not on this server's list of allowed users. " +
+      "Ask the person who runs it to add you.",
+  ],
 ]);
 
 const GENERAL = "Sign-in did not finish. Please try again.";

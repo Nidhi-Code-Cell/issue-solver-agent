@@ -161,6 +161,30 @@ describe("SubmitCard", () => {
     expect(screen.getByRole("button", { name: "Solve Issue" })).toBeEnabled();
   });
 
+  it("explains a run quota in the server's own words, and lets the user try again later", async () => {
+    const user = userEvent.setup();
+    const message =
+      "You already have 2 runs in progress, which is the limit (2). Wait for one to finish, or cancel one.";
+    createRun.mockRejectedValueOnce(new client.ApiError("rate_limited", message, 429));
+    render(<SubmitCard onCreated={vi.fn()} />);
+    await fillValid(user);
+    await user.click(screen.getByRole("button", { name: "Solve Issue" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(message);
+    expect(screen.getByRole("button", { name: "Solve Issue" })).toBeEnabled();
+  });
+
+  it("does not blame a field when the server refuses for being busy", async () => {
+    const user = userEvent.setup();
+    createRun.mockRejectedValueOnce(
+      new client.ApiError("rate_limited", "The server is busy. Try again in a few minutes.", 429),
+    );
+    render(<SubmitCard onCreated={vi.fn()} />);
+    await fillValid(user);
+    await user.click(screen.getByRole("button", { name: "Solve Issue" }));
+    await screen.findByRole("alert");
+    expect(screen.queryByText(/is not valid|must be/i)).not.toBeInTheDocument();
+  });
+
   it("ignores a second submit that lands before the page has re-rendered", async () => {
     const user = userEvent.setup();
     createRun.mockImplementation(() => new Promise(() => {}));

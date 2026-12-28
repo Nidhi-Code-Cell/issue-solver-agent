@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from issue_solver.api.executor import RunExecutor
 from issue_solver.core.config import Settings
 from issue_solver.core.crypto import TokenCipher
+from issue_solver.db.audit_repository import AuditRepository
 from issue_solver.db.auth_repository import AuthRepository
 from issue_solver.db.repository import RunRepository
 
@@ -52,7 +53,12 @@ def get_auth_repository(session: SessionDep, cipher: CipherDep) -> AuthRepositor
     return AuthRepository(session, cipher)
 
 
+def get_audit_repository(session: SessionDep) -> AuditRepository:
+    return AuditRepository(session)
+
+
 RepositoryDep = Annotated[RunRepository, Depends(get_repository)]
 ExecutorDep = Annotated[RunExecutor, Depends(get_executor)]
 SettingsDep = Annotated[Settings, Depends(get_app_settings)]
 AuthRepositoryDep = Annotated[AuthRepository, Depends(get_auth_repository)]
+AuditDep = Annotated[AuditRepository, Depends(get_audit_repository)]

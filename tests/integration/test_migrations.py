@@ -357,5 +357,122 @@ def test_0003_can_be_run_again_after_a_failed_attempt_left_tables_behind(
         for index in inspector.get_indexes(table)
     }
     engine.dispose()
-    assert version == "0003"
+    assert version == "0004"  # the newest migration; this test is about 0003's leftovers
     assert {"ix_users_github_id", "ix_sessions_user_id", "ix_solve_runs_user_id"} <= indexed
+
+
+# --- 0004: the audit log (TASK-023) -----------------------------------------------------------
+
+AUDIT_COLUMNS = {"id", "created_at", "actor_user_id", "actor_login", "action", "run_id", "detail"}
+
+
+def test_0004_adds_the_audit_log(alembic_cfg: Config, db_url: str) -> None:
+    command.upgrade(alembic_cfg, "0003")
+    engine = create_db_engine(db_url)
+    assert "audit_log" not in _tables(engine)
+    engine.dispose()
+
+    command.upgrade(alembic_cfg, "head")
+
+    engine = create_db_engine(db_url)
+    assert "audit_log" in _tables(engine)
+    columns = {c["name"]: c for c in inspect(engine).get_columns("audit_log")}
+    assert set(columns) == AUDIT_COLUMNS
+    assert columns["actor_user_id"]["nullable"] is True
+    assert columns["run_id"]["nullable"] is True
+    assert columns["actor_login"]["nullable"] is False
+    assert columns["action"]["nullable"] is False
+    engine.dispose()
+
+
+def test_0004_indexes_what_the_log_is_read_by(alembic_cfg: Config, db_url: str) -> None:
+    command.upgrade(alembic_cfg, "head")
+    engine = create_db_engine(db_url)
+    indexed = {
+        column
+        for index in inspect(engine).get_indexes("audit_log")
+        for column in index["column_names"]
+    }
+    engine.dispose()
+    assert indexed == {"created_at", "actor_user_id", "action", "run_id"}
+
+
+def test_0004_keeps_the_log_when_a_run_or_user_is_gone(alembic_cfg: Config, db_url: str) -> None:
+    """The run id is not a foreign key, and a deleted user only clears the link."""
+    command.upgrade(alembic_cfg, "head")
+    engine = create_db_engine(db_url)
+    keys = inspect(engine).get_foreign_keys("audit_log")
+    engine.dispose()
+    assert [(fk["referred_table"], fk["constrained_columns"]) for fk in keys] == [
+        ("users", ["actor_user_id"])
+    ]
+    assert keys[0]["options"].get("ondelete") == "SET NULL"
+
+
+def test_0004_upgrades_a_database_that_already_holds_runs_and_users(
+    alembic_cfg: Config, db_url: str
+) -> None:
+    from sqlalchemy import text
+
+    command.upgrade(alembic_cfg, "0003")
+    _seed_run_with_children(db_url)
+
+    command.upgrade(alembic_cfg, "head")
+
+    engine = create_db_engine(db_url)
+    with engine.connect() as connection:
+        counts = [
+            connection.execute(text(f"SELECT count(*) FROM {t}")).scalar_one()
+            for t in ("solve_runs", "run_events", "human_approvals", "audit_log")
+        ]
+        assert connection.execute(text("PRAGMA foreign_key_check")).all() == []
+    engine.dispose()
+    assert counts == [1, 1, 1, 0]
+
+
+def test_0004_can_be_run_again_after_a_failed_attempt(alembic_cfg: Config, db_url: str) -> None:
+    from sqlalchemy import text
+
+    command.upgrade(alembic_cfg, "0003")
+    engine = create_db_engine(db_url)
+    with engine.begin() as connection:
+        # What an attempt that created the table and one index, then stopped, leaves behind.
+        Base.metadata.tables["audit_log"].create(connection, checkfirst=True)
+        connection.execute(text("DROP INDEX IF EXISTS ix_audit_log_action"))
+    engine.dispose()
+
+    command.upgrade(alembic_cfg, "head")
+
+    engine = create_db_engine(db_url)
+    names = {i["name"] for i in inspect(engine).get_indexes("audit_log")}
+    with engine.connect() as connection:
+        version = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+    engine.dispose()
+    assert {"ix_audit_log_action", "ix_audit_log_run_id", "ix_audit_log_created_at"} <= names
+    assert version == "0004"
+
+
+def test_0004_downgrades_cleanly_and_keeps_everything_else(
+    alembic_cfg: Config, db_url: str
+) -> None:
+    from sqlalchemy import text
+
+    command.upgrade(alembic_cfg, "head")
+    _seed_run_with_children(db_url)
+
+    command.downgrade(alembic_cfg, "0003")
+
+    engine = create_db_engine(db_url)
+    assert "audit_log" not in _tables(engine)
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT count(*) FROM solve_runs")).scalar_one() == 1
+    engine.dispose()
+
+
+def test_the_offline_script_for_0004_names_the_table(
+    alembic_cfg: Config, capsys: pytest.CaptureFixture[str]
+) -> None:
+    command.upgrade(alembic_cfg, "0003:0004", sql=True)
+    script = capsys.readouterr().out
+    assert "CREATE TABLE audit_log" in script
+    assert "CREATE INDEX ix_audit_log_run_id" in script

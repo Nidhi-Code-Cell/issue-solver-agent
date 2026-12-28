@@ -8,6 +8,14 @@ cookie and answers `401 {"detail": "Not signed in"}` without one; a run that bel
 exactly like a run that does not exist; and every `POST` must carry an `Origin` header of the web app or the API
 itself, otherwise `403`. `/health` is always public.
 
+**Limits (`AUTH_MODE=github`; see `SECURITY.md` section 2c).** Any `/api/v1` call can answer `429 Too Many
+Requests` with a plain `detail` and, where the wait is known, a `Retry-After` header (whole seconds): too many
+requests per minute, or, for `POST /api/v1/runs`, a run quota (runs in progress, runs in the last 24 hours, or
+the whole server busy). A body larger than `MAX_REQUEST_BYTES` (default 65536) is `413`. A signed-in account that is
+no longer on `ALLOWED_GITHUB_USERS` is treated as not signed in (`401`). None of this applies in `local` mode,
+except the body limit. Every response carries `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`,
+`Content-Security-Policy` and `Cache-Control: no-store` (the documentation pages are the exception).
+
 ---
 
 ## 1. REST API Endpoints
@@ -206,7 +214,8 @@ Where GitHub sends the browser back. Checks `state` against the cookie (a missin
 attempt before GitHub is contacted), trades `code` for the user's token, stores it encrypted, starts a session and
 answers `302` to `WEB_APP_URL` with the session cookie (`HttpOnly`, `SameSite=Lax`, and `Secure` plus the
 `__Host-` name prefix over https). A failure also answers `302` to `WEB_APP_URL`, with
-`?login_error=` one of `invalid_state`, `access_denied` or `github_error`, and no session. A `code` or `state`
+`?login_error=` one of `invalid_state`, `access_denied`, `github_error` or `not_allowed` (the account is not on
+`ALLOWED_GITHUB_USERS`: nothing is stored for it), and no session. A `code` or `state`
 longer than 300 characters is `422`.
 
 ### `GET /auth/me`
@@ -221,6 +230,23 @@ Not signed in: `"authenticated": false, "user": null`. In `local` mode: `{"mode"
 ### `POST /auth/logout`
 Deletes this browser's session on the server and clears the cookie. Always `200 {"signed_out": true}`, also when
 nobody was signed in. Needs the web app's `Origin`.
+
+---
+
+## 1b. Audit log
+
+### `GET /api/v1/audit?limit=50&offset=0`
+Your own entries in the audit log, newest first (`limit` 1 to 100). With sign-in only entries you made are
+returned, never anyone else's; in `local` mode there is one operator, so every entry is theirs.
+```json
+{ "items": [
+    { "id": 12, "at": "2026-12-29T10:15:00Z", "action": "run.approved", "actor": "octocat",
+      "run_id": "6f1c...", "detail": "reviewer=octocat; result=completed; pr=https://github.com/o/r/pull/9" } ],
+  "total": 12 }
+```
+`action` is one of `auth.signed_in`, `auth.sign_in_refused`, `auth.signed_out`, `run.created`, `run.approved`,
+`run.rejected`, `run.cancelled`. `detail` is one line with secrets removed and is at most 1000 characters.
+Refused sign-ins have no account, so they are visible only to the operator in the database.
 
 ---
 

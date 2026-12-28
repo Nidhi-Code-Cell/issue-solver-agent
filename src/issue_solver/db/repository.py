@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from datetime import datetime
 from typing import Any, cast
 
 from sqlalchemy import CursorResult, func, select, update
@@ -123,6 +124,47 @@ class RunRepository:
             count_query = count_query.where(SolveRun.user_id == owner_id)
         page = query.order_by(SolveRun.created_at.desc(), SolveRun.id).limit(limit).offset(offset)
         return list(self._session.scalars(page)), self._session.scalar(count_query) or 0
+
+    def count_runs(
+        self,
+        *,
+        owner_id: str | None = None,
+        statuses: Sequence[RunStatus | str] | None = None,
+        since: datetime | None = None,
+    ) -> int:
+        """How many runs match. Used for quotas, so it counts in the database, not in Python."""
+        query = select(func.count()).select_from(SolveRun)
+        if owner_id is not None:
+            query = query.where(SolveRun.user_id == owner_id)
+        if statuses is not None:
+            query = query.where(SolveRun.status.in_([RunStatus(s).value for s in statuses]))
+        if since is not None:
+            query = query.where(SolveRun.created_at >= since)
+        return int(self._session.scalar(query) or 0)
+
+    def oldest_run_time(self, *, owner_id: str, since: datetime) -> datetime | None:
+        """When the owner's earliest run since ``since`` was created (for "try again at...")."""
+        query = select(func.min(SolveRun.created_at)).where(
+            SolveRun.user_id == owner_id, SolveRun.created_at >= since
+        )
+        return self._session.scalar(query)
+
+    def fail_orphaned_runs(self, message: str) -> list[str]:
+        """Mark every run that was queued or running as failed, and return their ids.
+
+        Runs execute on this process's own threads, so when the process starts nothing can still be
+        working on them: they were cut off by a restart and can never finish. Left alone they
+        would count against quotas for ever. Runs waiting for a decision are not touched; their
+        state is saved and the decision can still be given.
+        """
+        stuck = select(SolveRun.id).where(
+            SolveRun.status.in_([RunStatus.QUEUED.value, RunStatus.RUNNING.value])
+        )
+        run_ids = list(self._session.scalars(stuck))
+        for run_id in run_ids:
+            self.add_event(run_id, "executor", "failed", message)
+            self.update_run(run_id, status=RunStatus.FAILED, error_message=message)
+        return run_ids
 
     def update_run(self, run_id: str, **fields: Any) -> SolveRun:
         """Update allowed columns atomically; unknown fields or statuses raise ``ValueError``."""

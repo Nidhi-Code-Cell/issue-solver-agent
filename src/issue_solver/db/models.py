@@ -126,3 +126,27 @@ class HumanApproval(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     run: Mapped[SolveRun] = relationship(back_populates="approvals")
+
+
+class AuditEntry(Base):
+    """One thing a person did that matters later: signing in, starting a run, approving a patch.
+
+    Append-only: the application only ever adds rows. ``actor_login`` is copied in, and ``run_id``
+    is not a foreign key, so an entry still says who did what after the account or the run is
+    gone. ``actor_user_id`` is empty for a refused sign-in (no account was created) and in local
+    mode (there are no accounts).
+    """
+
+    __tablename__ = "audit_log"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, index=True
+    )
+    actor_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True
+    )
+    actor_login: Mapped[str] = mapped_column(String(64))
+    action: Mapped[str] = mapped_column(String(48), index=True)
+    run_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    detail: Mapped[str | None] = mapped_column(Text)

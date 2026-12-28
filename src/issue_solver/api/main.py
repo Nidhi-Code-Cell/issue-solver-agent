@@ -22,12 +22,15 @@ from sqlalchemy.orm import Session
 
 from issue_solver import __version__
 from issue_solver.api.executor import GraphRunExecutor, RunExecutor, build_node_deps
-from issue_solver.api.routes import auth, health, runs
+from issue_solver.api.limits import Limits
+from issue_solver.api.middleware import RequestSizeLimitMiddleware, SecurityHeadersMiddleware
+from issue_solver.api.routes import audit, auth, health, runs
 from issue_solver.core.config import Settings, get_settings
 from issue_solver.core.crypto import TokenCipher
 from issue_solver.core.exceptions import RunNotFoundError
 from issue_solver.core.logging import configure_logging
 from issue_solver.db.checkpointer import create_checkpointer
+from issue_solver.db.repository import RunRepository
 from issue_solver.db.session import SessionLocal, create_db_engine
 from issue_solver.github.workspace import WorkspaceManager
 from issue_solver.sandbox.runner import docker_is_available
@@ -38,6 +41,39 @@ DESCRIPTION = (
     "Submit a GitHub issue; the agent investigates, patches, tests the fix in a Docker sandbox "
     "and pauses for human approval before opening a pull request. It never merges."
 )
+RESTART_MESSAGE = (
+    "The server was restarted while this run was working, so it was stopped. "
+    "Start it again to retry."
+)
+
+
+def _fail_orphaned_runs(session_factory: Callable[[], Session]) -> None:
+    """Runs execute on this process's threads, so after a start none can still be working."""
+    try:
+        with session_factory() as session:
+            stopped = RunRepository(session).fail_orphaned_runs(RESTART_MESSAGE)
+        if stopped:
+            logger.warning("Marked %d run(s) cut off by a restart as failed", len(stopped))
+    except Exception:
+        # Most likely the schema is not there yet; /health reports that. Starting is still right.
+        logger.exception("Could not check for runs cut off by a restart")
+
+
+def _warn_about_risky_settings(settings: Settings) -> None:
+    """Say, in the log, what the operator has chosen that deserves a second look."""
+    if settings.auth_mode == "github" and settings.sandbox_setup_enabled:
+        logger.warning(
+            "SANDBOX_SETUP_ENABLED is on while people sign in: any signed-in user can have a "
+            "repository's install commands run with network access (see SECURITY.md section 1a)."
+        )
+    if settings.auth_mode == "github" and settings.allowlist.is_open:
+        logger.warning(
+            "ALLOWED_GITHUB_USERS is empty, so any GitHub account may sign in and start runs."
+        )
+    if settings.auth_mode != "github" and not settings.allowlist.is_open:
+        logger.warning(
+            "ALLOWED_GITHUB_USERS is set but AUTH_MODE is not github, so it has no effect."
+        )
 
 
 def _setup_checkpointer(saver: BaseCheckpointSaver[str]) -> None:
@@ -88,6 +124,9 @@ def create_app(
         app.state.settings = resolved
         app.state.session_factory = session_factory
         app.state.checkpointer = saver
+        app.state.limits = Limits(resolved)
+        _warn_about_risky_settings(resolved)
+        _fail_orphaned_runs(session_factory)
         app.state.cipher = (
             TokenCipher(resolved.token_encryption_key.get_secret_value())
             if resolved.auth_mode == "github" and resolved.token_encryption_key
@@ -109,14 +148,23 @@ def create_app(
             if checkpointer is None:
                 _close_checkpointer(saver)
 
+    configured = settings or get_settings()
     app = FastAPI(
         title="GitHub Issue Solver AI Agent",
         version=__version__,
         description=DESCRIPTION,
         lifespan=lifespan,
+        # An exposed server has no use for a public page that lists every endpoint.
+        docs_url="/docs" if configured.api_docs_enabled else None,
+        redoc_url="/redoc" if configured.api_docs_enabled else None,
+        openapi_url="/openapi.json" if configured.api_docs_enabled else None,
     )
 
-    configured = settings or get_settings()
+    # Added from the inside out: whatever is added last is the first to see a request. CORS is
+    # outermost so that even a refused request (too large, too many) carries its headers and the
+    # browser can read the reason; the security headers wrap the size guard for the same reason.
+    app.add_middleware(RequestSizeLimitMiddleware, max_bytes=configured.max_request_bytes)
+    app.add_middleware(SecurityHeadersMiddleware, hsts=configured.cookie_secure)
     if (
         configured.cors_origins
     ):  # the web UI is on another origin than the API, so browsers ask first
@@ -139,6 +187,7 @@ def create_app(
     app.include_router(health.router)
     app.include_router(auth.router)
     app.include_router(runs.router)
+    app.include_router(audit.router)
     return app
 
 

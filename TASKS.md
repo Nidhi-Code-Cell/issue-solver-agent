@@ -324,7 +324,8 @@ executes.
   - In `github` mode an unauthenticated request to any run endpoint is `401`, and a user can neither see nor change another user's run.
   - A forged or wrong `state`, a missing `state` cookie, or a GitHub error never creates a session.
   - A cross-site POST with a valid session cookie is refused.
-  - The stored token is not readable from the database, and no response, log line or run event contains a token.
+  - The stored token is not readable from the database, and no response, log line o
+  \r run event contains a token.
 - **Tests Required:** crypto, settings validation, auth repository and sessions, the OAuth client (GitHub mocked), the auth routes (state, cookies, errors, logout), per-user isolation on every run endpoint, CSRF and CORS, the per-user token reaching the run, migration `0003`, and redaction of OAuth tokens.
 
 ### `TASK-022`: Login UI, PostgreSQL & Docker Compose
@@ -351,6 +352,26 @@ executes.
 - **Definition of Done:** all gates pass in CI (including PostgreSQL), and the compose stack was started for real and checked.
 
 ### `TASK-023`: Hardening Before Public Exposure
-- **Objective:** Make it safe enough to put on the internet.
-- **What to Implement:** per-user rate limits and concurrent-run quotas, a user allowlist option, request size limits, security headers, install phase kept off unless explicitly enabled per deployment, a documented answer to "the API needs the Docker socket" (separate sandbox host or rootless/gVisor runner), audit log of approvals.
+- **Objective:** Make it safe enough to put on the internet, and say plainly what is still not safe.
+- **What to Implement:**
+  - **Who:** `ALLOWED_GITHUB_USERS` (logins or numeric ids; empty means anyone). A refused account gets no session and no stored token, and sees `not_allowed`. It is checked at sign-in *and* on every request, so removing a name locks that person out at once.
+  - **How much, per user** (`github` mode; `local` mode is one trusted operator and is not limited): a sliding-window rate limit for reads, for writes and, per client address, for the sign-in routes (`429` with `Retry-After`); run quotas for runs in progress per user, runs per day per user, and runs in progress overall. A run left `queued` or `running` by a restart can never finish, so on start such runs are marked failed; otherwise they would hold a quota slot for ever.
+  - **What the server accepts:** a request body limit (`413`, also for a body that lies about or hides its length); `API_DOCS_ENABLED=false` removes `/docs`, `/redoc` and `/openapi.json`.
+  - **What it sends:** security headers on every API response (`nosniff`, no framing, no referrer, `no-store` on data, HSTS over https, a locked-down CSP except on the docs pages), and on the web app a strict Content-Security-Policy that names only its own files, GitHub's picture host and the API's address (set at build time).
+  - **Install phase:** stays off unless `SANDBOX_SETUP_ENABLED=true`; enabling it in `github` mode logs a warning at start (strangers' install scripts get network access).
+  - **The Docker socket:** `SANDBOX_RUNTIME` (for example `runsc`, gVisor) for the test containers; an optional `docker-compose.proxy.yml` overlay in which the API has no socket and reaches Docker only through a filtering proxy; and a written answer (rootless Docker, a separate machine, gVisor, the proxy) with what each does and does not protect against.
+  - **Audit log:** append-only `audit_log` table (migration `0004`) for sign-in, refused sign-in, sign-out, run created, approved, rejected and cancelled, with who, when, which run and the outcome; `GET /api/v1/audit` returns the caller's own entries. A failed audit write is logged loudly and never blocks the action.
+  - **Web:** `429` and `413` explained in plain words, `not_allowed` on the login screen.
+- **Not in scope:** a user-management screen, roles, per-IP limiting of the data routes (do that at the reverse proxy), limits shared between several API processes, and inspecting the contents of Docker API calls.
+- **Expected Files:** `src/issue_solver/api/limits.py`, `api/middleware.py`, `core/allowlist.py`, `db/audit_repository.py`, `alembic/versions/0004_audit_log.py`, `docker-compose.proxy.yml`, `docker/web/nginx.conf`, `docker/web/Dockerfile`, plus changes to config, models, repository, routes, `main.py`, `runner.py`, and the web client and login screen.
 - **Dependencies:** `TASK-022`
+- **Acceptance Criteria:**
+  - With default settings in `local` mode nothing a single operator does is refused.
+  - In `github` mode a user over a limit or quota gets `429` with a plain reason and `Retry-After`, other users are unaffected, and the limits cannot be dodged by sending requests in parallel.
+  - An account not on the allowlist can neither sign in nor keep using an existing session.
+  - An oversized body is refused before it is read in full.
+  - Every API response carries the security headers; the built web app runs with its CSP with no violations.
+  - Approvals, rejections and cancellations are in the audit log with the right person, and one user cannot read another's entries.
+  - With the proxy overlay the API container has no Docker socket, and a real test run still works.
+- **Tests Required:** Python: limiter (window, keys, parallel callers, memory bound), quotas (each limit, races, other users, local mode), allowlist (parsing, sign-in, existing sessions), size limit (header, streamed, exact boundary), headers, docs switch, orphaned runs, audit (every action, ownership, failure tolerance), migration `0004` on SQLite and PostgreSQL, `SANDBOX_RUNTIME`, Dockerfile, nginx and compose static rules. Web: `429`/`413` messages and the `not_allowed` message.
+- **Definition of Done:** all gates pass in CI, the stack was run for real with and without the proxy overlay, the web app was checked in a real browser for CSP violations, and the new security code survived a mutation check.

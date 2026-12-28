@@ -126,6 +126,7 @@ describe("a sign-in that did not finish", () => {
     ["access_denied", /chose not to allow access/],
     ["invalid_state", /could not be verified/],
     ["github_error", /GitHub could not complete the sign-in/],
+    ["not_allowed", /not on this server's list of allowed users/],
   ])("explains %s in plain words", async (code, words) => {
     renderAt(`/?login_error=${code}`);
     expect(await screen.findByRole("alert")).toHaveTextContent(words);
