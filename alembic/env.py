@@ -1,6 +1,7 @@
 """Alembic environment: uses ``Base.metadata`` and ``Settings.database_url``."""
 
 from alembic import context
+from sqlalchemy import Connection
 
 from issue_solver.core.config import get_settings
 from issue_solver.db.models import Base
@@ -28,17 +29,42 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
+def _verify_foreign_keys(connection: Connection) -> None:
+    """Fail loudly if the migration left a row pointing at something that does not exist."""
+    broken = connection.exec_driver_sql("PRAGMA foreign_key_check").fetchall()
+    if broken:
+        raise RuntimeError(
+            f"The migration left {len(broken)} row(s) with a broken foreign key; "
+            "the database was not committed."
+        )
+
+
 def run_migrations_online() -> None:
     """Run migrations against a live database connection."""
     engine = create_db_engine(_database_url())
     with engine.connect() as connection:
-        context.configure(
-            connection=connection,
-            target_metadata=target_metadata,
-            render_as_batch=True,  # lets SQLite handle future ALTER TABLE changes
-        )
-        with context.begin_transaction():
-            context.run_migrations()
+        is_sqlite = connection.dialect.name == "sqlite"
+        if is_sqlite:
+            # SQLite changes most columns by rebuilding the table (create new, copy, drop old,
+            # rename). Dropping the old table fails while other tables' rows point at it, so the
+            # documented procedure is to switch enforcement off for the rebuild, check afterwards,
+            # and switch it back on. The pragma is ignored inside a transaction, so it comes first.
+            connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
+            # The pragma opened a transaction; end it so Alembic starts (and commits) its own.
+            connection.commit()
+        try:
+            context.configure(
+                connection=connection,
+                target_metadata=target_metadata,
+                render_as_batch=True,  # lets SQLite handle ALTER TABLE changes
+            )
+            with context.begin_transaction():
+                context.run_migrations()
+                if is_sqlite:
+                    _verify_foreign_keys(connection)
+        finally:
+            if is_sqlite:
+                connection.exec_driver_sql("PRAGMA foreign_keys=ON")
     engine.dispose()
 
 

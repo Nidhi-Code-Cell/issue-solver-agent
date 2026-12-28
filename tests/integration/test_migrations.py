@@ -252,3 +252,110 @@ def test_0003_downgrades_cleanly_and_keeps_runs(alembic_cfg: Config, db_url: str
     with engine.connect() as connection:
         assert connection.execute(text("SELECT count(*) FROM solve_runs")).scalar_one() == 1
     engine.dispose()
+
+
+def _seed_run_with_children(db_url: str) -> None:
+    """A run that events and approvals point at, like every run that has been worked on."""
+    from sqlalchemy import text
+
+    engine = create_db_engine(db_url)
+    with engine.begin() as connection:
+        connection.execute(text(OLD_ROW))
+        connection.execute(
+            text(
+                "INSERT INTO run_events (run_id, node_name, event_type, message, created_at) "
+                "VALUES ('old-run', 'fetch_issue', 'info', 'hello', '2026-12-01 00:00:00')"
+            )
+        )
+        connection.execute(
+            text(
+                "INSERT INTO human_approvals (run_id, approved, reviewer, created_at) "
+                "VALUES ('old-run', 1, 'me', '2026-12-01 00:00:00')"
+            )
+        )
+    engine.dispose()
+
+
+def test_0003_upgrades_a_database_whose_runs_have_events_and_approvals(
+    alembic_cfg: Config, db_url: str
+) -> None:
+    """Regression: SQLite rebuilds solve_runs and must not trip over rows that point at it."""
+    from sqlalchemy import text
+
+    command.upgrade(alembic_cfg, "0002")
+    _seed_run_with_children(db_url)
+
+    command.upgrade(alembic_cfg, "head")
+
+    engine = create_db_engine(db_url)
+    with engine.connect() as connection:
+        counts = [
+            connection.execute(text(f"SELECT count(*) FROM {table}")).scalar_one()
+            for table in ("solve_runs", "run_events", "human_approvals")
+        ]
+        owner = connection.execute(text("SELECT user_id FROM solve_runs")).scalar_one()
+        broken = connection.execute(text("PRAGMA foreign_key_check")).all()
+        enforced = connection.execute(text("PRAGMA foreign_keys")).scalar_one()
+    engine.dispose()
+    assert counts == [1, 1, 1]
+    assert owner is None
+    assert broken == []
+    assert enforced == 1  # the rebuild must not leave enforcement switched off
+
+
+def test_0003_downgrades_a_database_whose_runs_have_events_and_approvals(
+    alembic_cfg: Config, db_url: str
+) -> None:
+    from sqlalchemy import text
+
+    command.upgrade(alembic_cfg, "head")
+    _seed_run_with_children(db_url)
+
+    command.downgrade(alembic_cfg, "0002")
+
+    engine = create_db_engine(db_url)
+    with engine.connect() as connection:
+        counts = [
+            connection.execute(text(f"SELECT count(*) FROM {table}")).scalar_one()
+            for table in ("solve_runs", "run_events", "human_approvals")
+        ]
+        broken = connection.execute(text("PRAGMA foreign_key_check")).all()
+    engine.dispose()
+    assert counts == [1, 1, 1]
+    assert broken == []
+
+
+def test_0003_can_be_run_again_after_a_failed_attempt_left_tables_behind(
+    alembic_cfg: Config, db_url: str
+) -> None:
+    """SQLite keeps tables a failed migration created; running it again must pick up from there."""
+    from sqlalchemy import text
+
+    command.upgrade(alembic_cfg, "0002")
+    _seed_run_with_children(db_url)
+    engine = create_db_engine(db_url)
+    with engine.begin() as connection:
+        # What a first attempt that died at the rebuild of solve_runs leaves behind.
+        Base.metadata.tables["users"].create(connection)
+        Base.metadata.tables["sessions"].create(connection)
+        connection.execute(text("CREATE TABLE _alembic_tmp_solve_runs (id VARCHAR(36))"))
+    engine.dispose()
+
+    command.upgrade(alembic_cfg, "head")
+
+    engine = create_db_engine(db_url)
+    assert "_alembic_tmp_solve_runs" not in _tables(engine)
+    assert "user_id" in _columns(engine)
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT count(*) FROM solve_runs")).scalar_one() == 1
+        assert connection.execute(text("PRAGMA foreign_key_check")).all() == []
+        version = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+    inspector = inspect(engine)
+    indexed = {
+        index["name"]
+        for table in ("users", "sessions", "solve_runs")
+        for index in inspector.get_indexes(table)
+    }
+    engine.dispose()
+    assert version == "0003"
+    assert {"ix_users_github_id", "ix_sessions_user_id", "ix_solve_runs_user_id"} <= indexed
