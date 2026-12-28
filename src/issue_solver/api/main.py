@@ -125,9 +125,11 @@ def create_app(
             allow_origins=configured.cors_origins,
             allow_methods=["GET", "POST"],
             allow_headers=["Content-Type"],
-            # Cookies cross origins only when sign-in is on, and only for the origins named above
-            # (never "*", which the settings refuse).
-            allow_credentials=configured.auth_mode == "github",
+            # The web UI sends cookies, because it cannot know the mode before it asks /auth/me,
+            # and a browser refuses a credentialed request unless this is on. It only ever applies
+            # to the origins named above (never "*", which the settings refuse). In local mode no
+            # cookie means anything, so allowing them grants nothing.
+            allow_credentials=True,
         )
 
     @app.exception_handler(RunNotFoundError)

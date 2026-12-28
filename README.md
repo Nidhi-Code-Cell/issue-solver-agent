@@ -24,6 +24,7 @@ An AI-powered **GitHub Issue Solver Agent** built with **Python**, **LangGraph**
 | [TASKS.md](TASKS.md) | Phased implementation roadmap with task-level acceptance criteria |
 | [AGENTS.md](AGENTS.md) | Mandatory workflow instructions for Kiro CLI |
 | [SECURITY.md](SECURITY.md) | Docker sandboxing rules, secret handling, and GitHub safety boundaries |
+| [DEPLOYMENT.md](DEPLOYMENT.md) | One-command start with Docker Compose (PostgreSQL, web, API), step by step |
 | [TESTING.md](TESTING.md) | Unit, integration, sandbox, and CI testing strategy |
 | [API_CONTRACTS.md](API_CONTRACTS.md) | FastAPI endpoints, request/response schemas, and agent interfaces |
 | [DATABASE_DESIGN.md](DATABASE_DESIGN.md) | Relational schema and LangGraph checkpointer persistence |
@@ -142,6 +143,17 @@ the API first.
 The API allows the browser origins listed in `CORS_ALLOWED_ORIGINS` (default: the dev server above).
 If the UI runs somewhere else, add its origin to `.env` and restart the API. To point the UI at an API on
 another address, create `web/.env.local` with `VITE_API_BASE_URL=http://host:8000`.
+
+When the server runs with `AUTH_MODE=github`, the UI shows a **Sign in with GitHub** screen first and a
+menu with your name and **Sign out** afterwards. With the default `AUTH_MODE=local` there is no login and
+the UI looks as it always did. Open the UI at `http://localhost:5173` (not `127.0.0.1`) so the session
+cookie is sent.
+
+### Everything in containers
+
+`docker compose up --build` starts the web app, the API and a PostgreSQL database together. Read
+[DEPLOYMENT.md](DEPLOYMENT.md) first: it lists what `.env` needs and explains what the Docker socket
+means for the machine it runs on.
 
 When the tests pass, the run page shows the change as a colour diff (like GitHub's "Files changed"), the
 Docker test result with its full log, and a **Your decision** box at the bottom. Enter your name, add an

@@ -3,8 +3,9 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import * as client from "../api/client";
 import { ApiError } from "../api/client";
+import { AuthProvider } from "../auth/AuthContext";
 import { MAX_COMMENT_CHARS } from "../lib/reviewer";
-import { makeDetail } from "../test/fixtures";
+import { LOCAL_ME, makeDetail, signedInMe } from "../test/fixtures";
 import { DecisionBar } from "./DecisionBar";
 
 const RUN = makeDetail({ status: "awaiting_approval", run_id: "abcdef12-0000-0000-0000-000000000000", issue_number: 42 });
@@ -285,5 +286,59 @@ describe("DecisionBar: when the server says no", () => {
     await user.click(screen.getByRole("button", { name: "Approve & open PR" }));
     await user.click(screen.getByRole("button", { name: "Yes, approve and open the PR" }));
     await waitFor(() => expect(decideRun).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe("DecisionBar: who is deciding", () => {
+  let getMe: MockInstance<typeof client.getMe>;
+
+  beforeEach(() => {
+    getMe = vi.spyOn(client, "getMe");
+  });
+  afterEach(() => getMe.mockRestore());
+
+  function renderWithAuth() {
+    return render(
+      <AuthProvider>
+        <DecisionBar run={RUN} onDecided={vi.fn()} />
+      </AuthProvider>,
+    );
+  }
+
+  it("says which account is deciding, and asks for no name, when the user is signed in", async () => {
+    getMe.mockResolvedValue(signedInMe("octocat"));
+    renderWithAuth();
+    expect(await screen.findByText("Approving as @octocat")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Your name")).not.toBeInTheDocument();
+  });
+
+  it("sends the signed-in login as the reviewer, and lets an approval through without a typed name", async () => {
+    const user = userEvent.setup();
+    getMe.mockResolvedValue(signedInMe("octocat"));
+    decideRun.mockResolvedValue(OK);
+    renderWithAuth();
+    await screen.findByText("Approving as @octocat");
+    await user.click(screen.getByRole("button", { name: "Approve & open PR" }));
+    await user.click(screen.getByRole("button", { name: "Yes, approve and open the PR" }));
+    expect(decideRun).toHaveBeenCalledExactlyOnceWith(RUN.run_id, { approved: true, reviewer: "octocat" });
+  });
+
+  it("does not remember the login as a typed name for later", async () => {
+    const user = userEvent.setup();
+    getMe.mockResolvedValue(signedInMe("octocat"));
+    decideRun.mockResolvedValue(OK);
+    renderWithAuth();
+    await screen.findByText("Approving as @octocat");
+    await user.click(screen.getByRole("button", { name: "Reject" }));
+    await user.click(screen.getByRole("button", { name: "Yes, reject it" }));
+    await waitFor(() => expect(decideRun).toHaveBeenCalled());
+    expect(window.localStorage.getItem("issueSolver.reviewer")).toBeNull();
+  });
+
+  it("still asks for a name on a server without sign-in", async () => {
+    getMe.mockResolvedValue(LOCAL_ME);
+    renderWithAuth();
+    expect(await screen.findByLabelText("Your name")).toBeInTheDocument();
+    expect(screen.queryByText(/Approving as/)).not.toBeInTheDocument();
   });
 });

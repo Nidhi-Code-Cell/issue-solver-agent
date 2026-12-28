@@ -88,12 +88,16 @@ def test_other_request_headers_are_not_allowed(make_api: Any) -> None:
     assert response.status_code == 400
 
 
-def test_credentials_are_not_allowed_yet(make_api: Any) -> None:
+def test_the_web_app_may_send_cookies_but_only_from_a_named_origin(make_api: Any) -> None:
+    """The UI cannot know the mode before it asks /auth/me, so it always sends credentials."""
     api = make_api()
 
-    response = api.client.get("/api/v1/runs", headers={"Origin": ALLOWED})
+    named = api.client.get("/api/v1/runs", headers={"Origin": ALLOWED})
+    other = api.client.get("/api/v1/runs", headers={"Origin": "https://evil.example"})
 
-    assert "access-control-allow-credentials" not in response.headers
+    assert named.headers["access-control-allow-credentials"] == "true"
+    assert named.headers["access-control-allow-origin"] == ALLOWED
+    assert "access-control-allow-origin" not in other.headers  # no permission to read the answer
 
 
 def test_an_origin_can_be_added_in_the_settings(make_api: Any, tmp_path: Path) -> None:

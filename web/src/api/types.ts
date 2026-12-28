@@ -102,3 +102,20 @@ export interface DecisionResult {
   pr_url: string | null;
   error_message: string | null;
 }
+
+/** The signed-in person, as the API describes them (never includes a token). */
+export interface MeUser {
+  login: string;
+  name: string | null;
+  avatar_url: string | null;
+}
+
+/**
+ * ``GET /auth/me``. In ``local`` mode there is no login (``authenticated`` is true, ``user`` null).
+ * In ``github`` mode ``authenticated`` says whether this browser has a session.
+ */
+export interface Me {
+  mode: "local" | "github";
+  authenticated: boolean;
+  user: MeUser | null;
+}

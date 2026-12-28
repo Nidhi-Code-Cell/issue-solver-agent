@@ -4,7 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type { RunDetail, RunEvent, RunSummary } from "./api/types";
-import { jsonResponse, makeDetail, makeEvent, makeSummary } from "./test/fixtures";
+import { LOCAL_ME, jsonResponse, makeDetail, makeEvent, makeSummary } from "./test/fixtures";
 
 interface Backend {
   runs: RunSummary[];
@@ -19,6 +19,7 @@ let fetchMock: ReturnType<typeof vi.fn>;
 function install(): void {
   fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
     const url = new URL(input);
+    if (url.pathname === "/auth/me") return jsonResponse(200, LOCAL_ME);
     if (url.pathname === "/api/v1/runs" && init?.method === "POST") {
       backend.created.push(JSON.parse(init.body as string));
       const created = makeDetail({ run_id: "new-run", status: "queued" });
@@ -74,7 +75,7 @@ describe("the whole home screen", () => {
       makeSummary({ run_id: "c", status: "failed", issue_title: "Fix parser" }),
     ];
     renderAt("/");
-    expect(screen.getByRole("heading", { name: "Solve a GitHub issue" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Solve a GitHub issue" })).toBeInTheDocument();
     const history = await screen.findByRole("region", { name: "Run history" });
     expect(await within(history).findByText("Fix pagination")).toBeInTheDocument();
     expect(within(history).getByText("Needs approval")).toBeInTheDocument();
@@ -85,7 +86,7 @@ describe("the whole home screen", () => {
   it("starts a run and takes the user to its page", async () => {
     const user = userEvent.setup();
     renderAt("/");
-    await user.type(screen.getByLabelText("GitHub repository"), "octocat/hello");
+    await user.type(await screen.findByLabelText("GitHub repository"), "octocat/hello");
     await user.type(screen.getByLabelText("Issue #"), "42");
     await user.click(screen.getByRole("button", { name: "Solve Issue" }));
 
@@ -112,7 +113,12 @@ describe("the whole home screen", () => {
   });
 
   it("tells the user when the API cannot be reached", async () => {
-    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    // Sign-in is checked first and answers; the run list is what cannot be reached.
+    fetchMock.mockImplementation(async (input: string) =>
+      new URL(input).pathname === "/auth/me"
+        ? jsonResponse(200, LOCAL_ME)
+        : Promise.reject(new TypeError("Failed to fetch")),
+    );
     renderAt("/");
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Cannot reach the Issue Solver API");
@@ -139,9 +145,9 @@ describe("the whole home screen", () => {
     expect(screen.queryByRole("button", { name: "Cancel run" })).not.toBeInTheDocument();
     expect(fetchMock.mock.calls.some(([url, init]) => String(url).endsWith("/runs/w/cancel") && init?.method === "POST")).toBe(true);
   });
-  it("explains an unknown page", () => {
+  it("explains an unknown page", async () => {
     renderAt("/nowhere");
-    expect(screen.getByText(/That page does not exist/)).toBeInTheDocument();
+    expect(await screen.findByText(/That page does not exist/)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Go to all runs" })).toHaveAttribute("href", "/");
   });
 });
