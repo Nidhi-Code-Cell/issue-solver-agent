@@ -2,7 +2,15 @@ import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { loginUrl } from "../api/client";
 import { ErrorBanner } from "../components/ErrorBanner";
+import { GitHubMark, Icon, type IconName } from "../components/Icon";
+import { LogoMark } from "../components/Logo";
 import { describeLoginError } from "../lib/loginError";
+
+const POINTS: { icon: IconName; text: string }[] = [
+  { icon: "search", text: "Reads the GitHub issue and your code" },
+  { icon: "flask", text: "Tests its fix in an isolated sandbox" },
+  { icon: "shield", text: "Waits for your approval before anything is pushed" },
+];
 
 /** Shown instead of the app when the server needs sign-in and this browser has no session. */
 export function LoginPage() {
@@ -20,18 +28,30 @@ export function LoginPage() {
   return (
     <section
       aria-labelledby="signin-heading"
-      className="mx-auto max-w-md rounded-xl border border-slate-200 bg-white p-8 text-center shadow-sm"
+      className="animate-fade-up mx-auto max-w-md rounded-2xl border border-slate-200/80 bg-white p-8 text-center shadow-card sm:p-10"
     >
-      <h2 id="signin-heading" className="text-xl font-semibold tracking-tight">
+      <LogoMark className="mx-auto h-14 w-14" />
+      <h2 id="signin-heading" className="mt-5 text-2xl font-semibold tracking-tight text-slate-900">
         Sign in to continue
       </h2>
-      <p className="mt-3 text-sm text-slate-600">
+      <p className="mt-3 text-sm leading-relaxed text-slate-600">
         Issue Solver opens pull requests with your own GitHub account, so it needs you to sign in first.
         It never merges anything for you.
       </p>
 
+      <ul className="mx-auto mt-6 max-w-xs space-y-2.5 text-left text-sm text-slate-700">
+        {POINTS.map((point) => (
+          <li key={point.text} className="flex items-start gap-3">
+            <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-indigo-50 text-indigo-600">
+              <Icon name={point.icon} className="h-3.5 w-3.5" />
+            </span>
+            {point.text}
+          </li>
+        ))}
+      </ul>
+
       {problem && (
-        <div className="mt-5 text-left">
+        <div className="mt-6 text-left">
           <ErrorBanner message={problem} />
         </div>
       )}
@@ -39,8 +59,9 @@ export function LoginPage() {
       {/* A normal link, not a request: the API answers with a redirect to GitHub. */}
       <a
         href={loginUrl()}
-        className="mt-6 inline-flex items-center justify-center rounded-md bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-400"
+        className="mt-8 inline-flex w-full items-center justify-center gap-2.5 rounded-lg bg-slate-900 px-5 py-3 text-sm font-semibold text-white shadow-md transition hover:-translate-y-px hover:bg-slate-800 hover:shadow-lg focus:outline-none focus-visible:ring-4 focus-visible:ring-slate-300 active:translate-y-0"
       >
+        <GitHubMark />
         Sign in with GitHub
       </a>
       <p className="mt-4 text-xs text-slate-500">

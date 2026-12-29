@@ -56,8 +56,8 @@ function FileBlock({ file }: { file: DiffFile }) {
   const label = STATUS_LABEL[file.status];
 
   return (
-    <details open className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-      <summary className="flex cursor-pointer flex-wrap items-center gap-x-3 gap-y-1 bg-slate-50 px-4 py-2 text-sm">
+    <details open className="animate-fade-up overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-card">
+      <summary className="flex cursor-pointer flex-wrap items-center gap-x-3 gap-y-1 border-b border-slate-100 bg-slate-50/95 px-4 py-2.5 text-sm backdrop-blur">
         <span className="break-all font-mono font-medium text-slate-900">{file.path}</span>
         {label && (
           <span className="rounded bg-slate-200 px-1.5 py-0.5 text-xs font-medium text-slate-700">{label}</span>
@@ -81,7 +81,7 @@ function FileBlock({ file }: { file: DiffFile }) {
             <caption className="sr-only">Changes in {file.path}</caption>
             {shown.map((hunk, hunkIndex) => (
               <tbody key={`${hunkIndex}-${hunk.header}`}>
-                <tr className="bg-blue-50 text-blue-900">
+                <tr className="bg-indigo-50 text-indigo-900">
                   <td colSpan={4} className="whitespace-pre-wrap break-all px-3 py-1">
                     {hunk.header}
                   </td>
@@ -100,7 +100,7 @@ function FileBlock({ file }: { file: DiffFile }) {
           <button
             type="button"
             onClick={() => setShowAll(true)}
-            className="text-sm font-medium text-blue-700 hover:text-blue-900"
+            className="text-sm font-medium text-indigo-700 hover:text-indigo-900"
           >
             Show the other {total - MAX_ROWS_PER_FILE} lines
           </button>
@@ -120,7 +120,7 @@ export function DiffViewer({ diff }: { diff: string | null }) {
   return (
     <section aria-label="Proposed change" className="space-y-3">
       <header className="flex flex-wrap items-baseline justify-between gap-2">
-        <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-500">Proposed change</h3>
+        <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">Proposed change</h3>
         {readable && (
           <p className="text-sm text-slate-600">
             {stats.files} {stats.files === 1 ? "file" : "files"} changed,{" "}

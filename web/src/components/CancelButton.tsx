@@ -44,7 +44,7 @@ export function CancelButton({ runId, onDone }: Props) {
         <button
           type="button"
           onClick={() => setAsking(true)}
-          className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+          className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-sm font-medium text-slate-700 shadow-sm transition hover:border-red-300 hover:bg-red-50 hover:text-red-700 focus:outline-none focus-visible:ring-4 focus-visible:ring-red-100"
         >
           Cancel run
         </button>
@@ -55,7 +55,7 @@ export function CancelButton({ runId, onDone }: Props) {
             type="button"
             disabled={busy}
             onClick={() => void cancel()}
-            className="rounded-md bg-red-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:bg-red-300"
+            className="rounded-lg bg-red-600 px-3.5 py-1.5 text-sm font-semibold text-white shadow-sm transition hover:bg-red-700 focus:outline-none focus-visible:ring-4 focus-visible:ring-red-200 disabled:cursor-not-allowed disabled:bg-red-300"
           >
             {busy ? "Cancelling…" : "Yes, cancel"}
           </button>
@@ -66,7 +66,7 @@ export function CancelButton({ runId, onDone }: Props) {
               setAsking(false);
               setError(null);
             }}
-            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-sm font-medium text-slate-700 shadow-sm transition hover:bg-slate-50 focus:outline-none focus-visible:ring-4 focus-visible:ring-slate-200 disabled:opacity-50"
           >
             Keep running
           </button>

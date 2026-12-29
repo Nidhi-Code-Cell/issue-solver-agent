@@ -1,1 +1,108 @@
 @import "tailwindcss";
+
+/*
+ * The look of the app: fonts, shadows and the few animations it uses. Everything is built in (no
+ * fonts or images are loaded from the internet), because the page's Content-Security-Policy only
+ * allows files from the app itself.
+ */
+@theme {
+  --font-sans:
+    ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial,
+    "Noto Sans", sans-serif;
+  --font-mono:
+    ui-monospace, SFMono-Regular, "Cascadia Code", "Roboto Mono", Menlo, Consolas,
+    "Liberation Mono", monospace;
+
+  --shadow-card: 0 1px 2px 0 rgb(15 23 42 / 0.04), 0 8px 24px -8px rgb(15 23 42 / 0.1);
+  --shadow-lift: 0 2px 4px 0 rgb(15 23 42 / 0.05), 0 16px 32px -12px rgb(79 70 229 / 0.28);
+
+  --animate-fade-up: fade-up 0.45s ease-out both;
+  --animate-pulse-ring: pulse-ring 1.8s ease-out infinite;
+  --animate-pop: pop 0.55s cubic-bezier(0.2, 0.9, 0.3, 1.3) both;
+  --animate-draw: draw 0.6s ease-out 0.25s both;
+
+  @keyframes fade-up {
+    from {
+      opacity: 0;
+      transform: translateY(10px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes pulse-ring {
+    0% {
+      box-shadow: 0 0 0 0 rgb(99 102 241 / 0.5);
+    }
+    70% {
+      box-shadow: 0 0 0 9px rgb(99 102 241 / 0);
+    }
+    100% {
+      box-shadow: 0 0 0 0 rgb(99 102 241 / 0);
+    }
+  }
+  @keyframes pop {
+    0% {
+      transform: scale(0.4);
+      opacity: 0;
+    }
+    100% {
+      transform: scale(1);
+      opacity: 1;
+    }
+  }
+  @keyframes draw {
+    from {
+      stroke-dashoffset: 30;
+    }
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+  @keyframes shimmer {
+    0% {
+      background-position: 200% 0;
+    }
+    100% {
+      background-position: -200% 0;
+    }
+  }
+}
+
+/* A soft glow at the top of every page, so the white cards have something to sit on. */
+body {
+  background-image:
+    radial-gradient(60rem 28rem at 50% -8rem, rgb(99 102 241 / 0.12), transparent 70%),
+    radial-gradient(40rem 20rem at 100% 0, rgb(139 92 246 / 0.08), transparent 70%);
+  background-repeat: no-repeat;
+}
+
+/* A grey bar that shimmers, standing in for content that is still loading. */
+.skeleton {
+  background: linear-gradient(
+    90deg,
+    rgb(226 232 240) 25%,
+    rgb(241 245 249) 50%,
+    rgb(226 232 240) 75%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.6s ease-in-out infinite;
+}
+
+/* The check mark of a finished run is drawn with a dashed line that slides in. */
+.check-path {
+  stroke-dasharray: 30;
+}
+
+/* People who ask their device for less motion get none: things appear in place, spinners hold still. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

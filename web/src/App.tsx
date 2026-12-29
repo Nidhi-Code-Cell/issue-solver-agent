@@ -1,6 +1,8 @@
 import { Link, Route, Routes } from "react-router-dom";
 import { AuthProvider, useAuth } from "./auth/AuthContext";
 import { ErrorBanner } from "./components/ErrorBanner";
+import { Icon } from "./components/Icon";
+import { LogoMark } from "./components/Logo";
 import { UserMenu } from "./components/UserMenu";
 import { HomePage } from "./pages/HomePage";
 import { LoginPage } from "./pages/LoginPage";
@@ -12,7 +14,11 @@ function Content() {
 
   if (state.status === "loading") {
     return (
-      <p role="status" className="text-sm text-slate-600">
+      <p role="status" className="flex items-center gap-3 text-sm text-slate-600">
+        <span
+          aria-hidden="true"
+          className="h-4 w-4 animate-spin rounded-full border-2 border-indigo-500 border-t-transparent"
+        />
         Checking sign-in…
       </p>
     );
@@ -32,7 +38,7 @@ function Content() {
         element={
           <p className="text-sm text-slate-600">
             That page does not exist.{" "}
-            <Link className="font-medium text-blue-700" to="/">
+            <Link className="font-medium text-indigo-700 hover:text-indigo-900" to="/">
               Go to all runs
             </Link>
           </p>
@@ -45,11 +51,15 @@ function Content() {
 export function App() {
   return (
     <AuthProvider>
-      <div className="min-h-screen">
-        <header className="border-b border-slate-200 bg-white">
-          <div className="mx-auto flex max-w-4xl items-center justify-between gap-4 px-4 py-4">
-            <Link to="/" className="text-lg font-semibold tracking-tight">
-              Issue Solver
+      <div className="flex min-h-screen flex-col">
+        <header className="sticky top-0 z-30 border-b border-slate-200/70 bg-white/80 backdrop-blur-md">
+          <div className="mx-auto flex max-w-4xl items-center justify-between gap-4 px-4 py-3">
+            <Link
+              to="/"
+              className="group flex items-center gap-3 rounded-lg focus:outline-none focus-visible:ring-4 focus-visible:ring-indigo-100"
+            >
+              <LogoMark />
+              <span className="text-lg font-semibold tracking-tight text-slate-900">Issue Solver</span>
             </Link>
             <div className="flex items-center gap-4">
               <span className="hidden text-xs text-slate-500 sm:inline">
@@ -59,9 +69,15 @@ export function App() {
             </div>
           </div>
         </header>
-        <main className="mx-auto max-w-4xl px-4 py-8">
+        <main className="mx-auto w-full max-w-4xl flex-1 px-4 py-8 sm:py-10">
           <Content />
         </main>
+        <footer className="border-t border-slate-200/70 py-6 text-center text-xs text-slate-500">
+          <p className="inline-flex items-center gap-1.5">
+            <Icon name="shield" className="h-3.5 w-3.5 text-emerald-600" />
+            Nothing is pushed or merged until you approve it.
+          </p>
+        </footer>
       </div>
     </AuthProvider>
   );
