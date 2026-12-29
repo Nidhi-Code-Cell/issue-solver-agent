@@ -6,7 +6,8 @@ from typing import Annotated, Any
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query
 
 from issue_solver.api.auth import PrincipalDep, csrf_guard
-from issue_solver.api.dependencies import ExecutorDep, RepositoryDep, SettingsDep
+from issue_solver.api.dependencies import AuditDep, ExecutorDep, RepositoryDep, SettingsDep
+from issue_solver.api.limits import LimitsDep, check_run_quota, enforce_rate_limit
 from issue_solver.api.schemas import (
     ApprovalResponse,
     ApproveRequest,
@@ -21,11 +22,17 @@ from issue_solver.api.schemas import (
 )
 from issue_solver.core.config import Settings
 from issue_solver.core.exceptions import SandboxError
+from issue_solver.db.audit_repository import AuditAction
 from issue_solver.db.models import RunStatus
 from issue_solver.sandbox.runner import validate_image
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/api/v1/runs", tags=["runs"], dependencies=[Depends(csrf_guard)])
+router = APIRouter(
+    prefix="/api/v1/runs",
+    tags=["runs"],
+    # In this order: refuse a cross-site request first, then count the request against its owner.
+    dependencies=[Depends(csrf_guard), Depends(enforce_rate_limit)],
+)
 
 RunId = Annotated[str, Path(min_length=1, max_length=64, description="The run's UUID")]
 NOT_FOUND: dict[int | str, dict[str, Any]] = {404: {"description": "No run with this id"}}
@@ -54,7 +61,12 @@ def _check_sandbox_options(body: CreateRunRequest, settings: Settings) -> None:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@router.post("", status_code=202, response_model=RunCreatedResponse)
+@router.post(
+    "",
+    status_code=202,
+    response_model=RunCreatedResponse,
+    responses={429: {"description": "Too many requests, or a run quota is used up"}},
+)
 def submit_run(
     body: CreateRunRequest,
     background_tasks: BackgroundTasks,
@@ -62,17 +74,30 @@ def submit_run(
     executor: ExecutorDep,
     settings: SettingsDep,
     principal: PrincipalDep,
+    limits: LimitsDep,
+    audit: AuditDep,
 ) -> RunCreatedResponse:
     """Store a new run as ``queued`` and start solving it in the background."""
     _check_sandbox_options(body, settings)
-    run = repository.create_run(
-        body.repo_url,
-        body.issue_number,
-        test_command=body.test_command,
-        max_retries=body.max_retries,
-        sandbox_image=body.sandbox_image,
-        setup_command=body.setup_command,
-        user_id=principal.user_id,
+    # Looking at the quotas and creating the run is one step: two requests arriving together must
+    # not both be told "there is room" when there is room for one.
+    with limits.admission():
+        check_run_quota(repository, settings, principal)
+        run = repository.create_run(
+            body.repo_url,
+            body.issue_number,
+            test_command=body.test_command,
+            max_retries=body.max_retries,
+            sandbox_image=body.sandbox_image,
+            setup_command=body.setup_command,
+            user_id=principal.user_id,
+        )
+    audit.record(
+        AuditAction.RUN_CREATED,
+        actor_login=principal.login,
+        actor_user_id=principal.user_id,
+        run_id=run.id,
+        detail=f"{body.repo_url} issue #{body.issue_number}",
     )
     background_tasks.add_task(executor.execute, run.id)
     return RunCreatedResponse.from_run(run)
@@ -125,6 +150,7 @@ def approve_run(
     repository: RepositoryDep,
     executor: ExecutorDep,
     principal: PrincipalDep,
+    audit: AuditDep,
 ) -> ApprovalResponse:
     """Give the run's paused workflow a human decision, then wait for what follows.
 
@@ -155,12 +181,28 @@ def approve_run(
             status_code=500,
             detail="The workflow did not accept the decision; the run is still waiting",
         )
-    return ApprovalResponse.from_run(repository.get_run(run_id, refresh=True))
+    final = repository.get_run(run_id, refresh=True)
+    audit.record(
+        AuditAction.RUN_APPROVED if body.approved else AuditAction.RUN_REJECTED,
+        actor_login=principal.login,
+        actor_user_id=principal.user_id,
+        run_id=run_id,
+        detail=(
+            f"reviewer={answer['reviewer']}; result={final.status}"
+            + (f"; pr={final.pr_url}" if final.pr_url else "")
+            + (f"; comment={body.comment}" if body.comment else "")
+        ),
+    )
+    return ApprovalResponse.from_run(final)
 
 
 @router.post("/{run_id}/cancel", response_model=CancelResponse, responses=CONFLICT)
 def cancel_run(
-    run_id: RunId, repository: RepositoryDep, executor: ExecutorDep, principal: PrincipalDep
+    run_id: RunId,
+    repository: RepositoryDep,
+    executor: ExecutorDep,
+    principal: PrincipalDep,
+    audit: AuditDep,
 ) -> CancelResponse:
     """Cancel a queued or running run and delete its cloned repository.
 
@@ -178,6 +220,12 @@ def cancel_run(
         raise _conflict(f"Run is '{current}' and can no longer be cancelled")
 
     repository.add_event(run_id, API_NODE, "cancelled", "Run cancelled by request")
+    audit.record(
+        AuditAction.RUN_CANCELLED,
+        actor_login=principal.login,
+        actor_user_id=principal.user_id,
+        run_id=run_id,
+    )
     try:
         executor.discard_workspace(run_id)
     except Exception:

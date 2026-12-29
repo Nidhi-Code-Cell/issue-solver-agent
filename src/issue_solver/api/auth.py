@@ -41,7 +41,8 @@ def get_principal(request: Request, settings: SettingsDep, auth: AuthRepositoryD
     if settings.auth_mode == "local":
         return Principal(user_id=None, login="local", mode="local")
     user = auth.get_session_user(request.cookies.get(session_cookie_name(settings), ""))
-    if user is None:
+    # A user taken off the allowlist loses access now, not when their session runs out.
+    if user is None or not settings.allowlist.allows(user.login, user.github_id):
         raise HTTPException(status_code=401, detail="Not signed in")
     return Principal(user_id=user.id, login=user.login, mode="github")
 

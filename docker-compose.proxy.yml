@@ -1,0 +1,84 @@
+# Optional hardening: the API no longer holds the Docker socket.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.proxy.yml up --build
+#
+# Instead, a small proxy holds the socket and passes on only the Docker requests the sandbox
+# runner makes: create, start, wait, read the logs of, kill and remove a container, check an image.
+# Everything else is refused: running a command inside a container, volumes, networks, building
+# images, swarm, secrets, system information.
+#
+# THIS REDUCES THE RISK, IT DOES NOT REMOVE IT. The proxy filters by what is asked for, not by how.
+# A request to create a container is allowed, and a flaw in the API could ask for a container with
+# the host's disk mounted. The real fixes are in DEPLOYMENT.md ("The Docker socket"): rootless
+# Docker, or the tests on a separate machine. Use this on top of those, not in place of them.
+
+services:
+  docker-proxy:
+    # Pinned by digest: a security component must not change under you because a tag moved.
+    # Look for a newer one now and then: docker pull tecnativa/docker-socket-proxy
+    image: tecnativa/docker-socket-proxy@sha256:db498882be4d6725fecebfe4654e69738ace919c783702d7116dd650aeeda57a
+    restart: unless-stopped
+    environment:
+      # What the runner needs (see src/issue_solver/sandbox/runner.py):
+      CONTAINERS: 1 # create, inspect, wait, logs, remove a container
+      IMAGES: 1 # check that the sandbox image exists
+      POST: 1 # allow requests that change things (create, start, kill, remove)
+      ALLOW_START: 1
+      ALLOW_STOP: 1 # a test that runs past its time limit is killed
+      ALLOW_RESTARTS: 1 # (the proxy files kill under this switch)
+      PING: 1 # the API's health check
+      VERSION: 1
+      # Everything else, written out so that nothing depends on a default:
+      EXEC: 0
+      VOLUMES: 0
+      NETWORKS: 0
+      BUILD: 0
+      COMMIT: 0
+      CONFIGS: 0
+      DISTRIBUTION: 0
+      INFO: 0
+      NODES: 0
+      PLUGINS: 0
+      SECRETS: 0
+      SERVICES: 0
+      SESSION: 0
+      SWARM: 0
+      SYSTEM: 0
+      TASKS: 0
+      AUTH: 0
+      GRPC: 0
+      EVENTS: 0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - sandbox-control
+    # No "ports": nothing outside this stack can reach it, and neither can the web or db services.
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  api:
+    environment:
+      # The Docker client in the API reads this variable.
+      DOCKER_HOST: tcp://docker-proxy:2375
+    # The whole list is replaced (a plain merge would keep the socket): only the workspace is left.
+    volumes: !override
+      - type: bind
+        source: ${WORKSPACE_HOST_DIR}
+        target: /workspaces
+        bind:
+          create_host_path: false
+    # No socket, so no group to open it with.
+    group_add: !reset []
+    depends_on:
+      docker-proxy:
+        condition: service_started
+    networks:
+      - default
+      - sandbox-control
+
+networks:
+  # Shared only by the API and the proxy, and with no way out to the internet.
+  sandbox-control:
+    internal: true

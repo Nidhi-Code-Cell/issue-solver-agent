@@ -567,9 +567,10 @@ def test_the_openapi_document_lists_the_contract_endpoints(make_api: Any) -> Non
         ("GET", "/auth/callback"),
         ("GET", "/auth/me"),
         ("POST", "/auth/logout"),
+        ("GET", "/api/v1/audit"),
     }
     assert schema["info"]["version"] == __version__
-    assert schema["paths"]["/api/v1/runs"]["post"]["responses"].keys() >= {"202", "422"}
+    assert schema["paths"]["/api/v1/runs"]["post"]["responses"].keys() >= {"202", "422", "429"}
 
 
 def test_swagger_ui_is_served_for_manual_use(make_api: Any) -> None:

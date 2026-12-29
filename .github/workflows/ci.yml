@@ -118,4 +118,35 @@ jobs:
           # A throwaway .env, only so that the required variables resolve.
           printf 'POSTGRES_PASSWORD=ci-only\nWORKSPACE_HOST_DIR=/tmp\n' > .env
           docker compose config --quiet
-          rm .env
+          docker compose -f docker-compose.yml -f docker-compose.proxy.yml config --quiet
+          # With the proxy overlay the API must have no Docker socket and must reach Docker through
+          # the proxy, and no service but the proxy may hold the socket.
+          docker compose -f docker-compose.yml -f docker-compose.proxy.yml config --format json > merged.json
+          python3 - <<'PY'
+          import json
+
+          services = json.load(open("merged.json"))["services"]
+          holders = sorted(
+              name
+              for name, service in services.items()
+              if any("docker.sock" in str(v.get("source", "")) for v in service.get("volumes", []))
+          )
+          assert holders == ["docker-proxy"], holders
+          assert services["api"]["environment"]["DOCKER_HOST"] == "tcp://docker-proxy:2375"
+          assert not services["docker-proxy"].get("ports"), "the proxy must publish nothing"
+          print("overlay ok:", holders)
+          PY
+          rm -f .env merged.json
+
+      - name: The web image carries its policy, with the API address built in
+        run: |
+          docker build -f docker/web/Dockerfile --build-arg VITE_API_BASE_URL=https://api.example.com \
+            -t issue-solver-web:csp .
+          docker run --rm --entrypoint cat issue-solver-web:csp /etc/nginx/snippets/security-headers.inc \
+            | grep -F "connect-src 'self' https://api.example.com;"
+          # An address that is not a plain http(s) origin must stop the build.
+          if docker build -f docker/web/Dockerfile --build-arg VITE_API_BASE_URL="javascript:alert(1)" \
+              -t issue-solver-web:bad . ; then
+            echo "the build accepted a bad API address" >&2
+            exit 1
+          fi

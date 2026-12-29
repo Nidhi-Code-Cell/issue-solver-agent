@@ -311,7 +311,7 @@ class DockerSandboxRunner:
     def _container_options(self, host_path: Path) -> dict[str, Any]:
         """The hardening from SECURITY.md. Tests assert every one of these is passed."""
         settings = self._settings
-        return {
+        options: dict[str, Any] = {
             "detach": True,
             "user": SANDBOX_USER,
             "working_dir": CONTAINER_WORKDIR,
@@ -330,6 +330,11 @@ class DockerSandboxRunner:
             "nano_cpus": settings.sandbox_cpu_nano,
             "pids_limit": settings.sandbox_pids_limit,
         }
+        if settings.sandbox_runtime:
+            # e.g. gVisor ("runsc"): the container then talks to a user-space kernel instead of the
+            # host's, so an escape from the container needs a second flaw in that kernel.
+            options["runtime"] = settings.sandbox_runtime
+        return options
 
     def _setup_options(self, host_path: Path) -> dict[str, Any]:
         """Options for the install container: the test options, minus what installing cannot do.

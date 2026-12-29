@@ -27,6 +27,8 @@ export type ApiErrorKind =
   | "not_found"
   | "conflict"
   | "unauthorized"
+  | "rate_limited"
+  | "too_large"
   | "server";
 
 /** Everything that can go wrong talking to the API, in one type the screens can show. */
@@ -35,6 +37,8 @@ export class ApiError extends Error {
   readonly status: number | null;
   /** Problems the API tied to one request field, e.g. ``{ repo_url: "..." }``. */
   readonly fieldErrors: Record<string, string>;
+  /** For ``rate_limited``: whole seconds the server asked us to wait, when it said. */
+  retryAfterSeconds: number | null = null;
 
   constructor(
     kind: ApiErrorKind,
@@ -83,6 +87,13 @@ async function readJson(response: Response): Promise<unknown> {
   } catch {
     return null;
   }
+}
+
+/** The ``Retry-After`` header as whole seconds, or ``null`` if it is absent or not a plain number. */
+function retryAfterSeconds(response: Response): number | null {
+  const raw = response.headers.get("Retry-After");
+  if (raw === null || !/^\d{1,7}$/.test(raw.trim())) return null;
+  return Number.parseInt(raw, 10);
 }
 
 function detailText(body: unknown): string | null {
@@ -134,6 +145,17 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       throw new ApiError("unauthorized", "You are not signed in. Sign in to continue.", 401);
     case 404:
       throw new ApiError("not_found", detail ?? "Not found.", 404);
+    case 413:
+      throw new ApiError("too_large", detail ?? "That request is too large for the server.", 413);
+    case 429: {
+      const error = new ApiError(
+        "rate_limited",
+        detail ?? "Too many requests. Please wait a moment and try again.",
+        429,
+      );
+      error.retryAfterSeconds = retryAfterSeconds(response);
+      throw error;
+    }
     case 409:
       throw new ApiError("conflict", detail ?? "That action is not possible right now.", 409);
     case 422: {

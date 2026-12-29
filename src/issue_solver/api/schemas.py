@@ -16,7 +16,7 @@ from pydantic import (
 )
 
 from issue_solver.core.exceptions import GitHubClientError
-from issue_solver.db.models import RunEvent, SolveRun
+from issue_solver.db.models import AuditEntry, RunEvent, SolveRun
 from issue_solver.github.client import parse_repo_url
 from issue_solver.sandbox.runner import IMAGE_NAME_PATTERN
 
@@ -282,3 +282,30 @@ class HealthResponse(BaseModel):
     version: str
     database: Literal["connected", "unavailable"]
     docker: Literal["available", "unavailable"]
+
+
+class AuditItem(BaseModel):
+    """One entry of the audit log, as the person it concerns may read it."""
+
+    id: int
+    at: UtcDatetime
+    action: str
+    actor: str
+    run_id: str | None
+    detail: str | None
+
+    @classmethod
+    def from_entry(cls, entry: AuditEntry) -> "AuditItem":
+        return cls(
+            id=entry.id,
+            at=entry.created_at,
+            action=entry.action,
+            actor=entry.actor_login,
+            run_id=entry.run_id,
+            detail=entry.detail,
+        )
+
+
+class AuditListResponse(BaseModel):
+    items: list[AuditItem]
+    total: int

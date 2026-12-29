@@ -316,3 +316,65 @@ describe("sign-in support", () => {
     expect(error.message).toBe("This request did not come from the web app.");
   });
 });
+
+function respondWith(status: number, body: unknown, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json", ...headers },
+  });
+}
+
+describe("limits set by the server", () => {
+  it("calls a 429 'rate_limited' and keeps the server's explanation", async () => {
+    fetchMock.mockResolvedValue(
+      respondWith(429, { detail: "You already have 2 runs in progress, which is the limit (2)." }),
+    );
+    const error = await failure(createRun({ repo_url: "https://github.com/o/r", issue_number: 1 }));
+    expect(error.kind).toBe("rate_limited");
+    expect(error.status).toBe(429);
+    expect(error.message).toBe("You already have 2 runs in progress, which is the limit (2).");
+  });
+
+  it("reads how long to wait from Retry-After", async () => {
+    fetchMock.mockResolvedValue(respondWith(429, { detail: "Slow down." }, { "Retry-After": "37" }));
+    const error = await failure(listRuns());
+    expect(error.retryAfterSeconds).toBe(37);
+  });
+
+  it.each([[""], ["soon"], ["-5"], ["1.5"], ["Wed, 21 Oct 2026 07:28:00 GMT"], ["99999999"]])(
+    "does not trust a Retry-After of %j",
+    async (value) => {
+      fetchMock.mockResolvedValue(respondWith(429, { detail: "Slow down." }, { "Retry-After": value }));
+      const error = await failure(listRuns());
+      expect(error.retryAfterSeconds).toBeNull();
+    },
+  );
+
+  it("has no wait to report when the server gave none", async () => {
+    fetchMock.mockResolvedValue(respondWith(429, { detail: "Busy." }));
+    expect((await failure(listRuns())).retryAfterSeconds).toBeNull();
+  });
+
+  it("says something useful when a 429 comes without an explanation", async () => {
+    fetchMock.mockResolvedValue(new Response("", { status: 429 }));
+    const error = await failure(listRuns());
+    expect(error.kind).toBe("rate_limited");
+    expect(error.message).toMatch(/too many requests/i);
+  });
+
+  it("calls a 413 'too_large'", async () => {
+    fetchMock.mockResolvedValue(respondWith(413, { detail: "The request is too large. The limit is 65536 bytes." }));
+    const error = await failure(createRun({ repo_url: "https://github.com/o/r", issue_number: 1 }));
+    expect(error.kind).toBe("too_large");
+    expect(error.message).toContain("too large");
+  });
+
+  it("does not treat a 429 as a sign-out", async () => {
+    const listener = vi.fn();
+    const stop = onUnauthorized(listener);
+    fetchMock.mockResolvedValue(respondWith(429, { detail: "Slow down." }));
+    await failure(listRuns());
+    stop();
+    expect(listener).not.toHaveBeenCalled();
+  });
+});

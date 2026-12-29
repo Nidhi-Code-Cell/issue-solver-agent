@@ -28,7 +28,7 @@ from issue_solver.db.session import create_db_engine
 
 ROOT = Path(__file__).resolve().parents[2]
 POSTGRES_URL = os.environ.get("TEST_POSTGRES_URL")
-APP_TABLES = {"solve_runs", "run_events", "human_approvals", "users", "sessions"}
+APP_TABLES = {"solve_runs", "run_events", "human_approvals", "users", "sessions", "audit_log"}
 
 needs_postgres = pytest.mark.skipif(not POSTGRES_URL, reason="TEST_POSTGRES_URL is not set")
 
@@ -210,6 +210,52 @@ class TestOnPostgres:
             1,
             1,
         ]
+
+    def test_the_audit_log_outlives_the_user_and_the_run_it_names(
+        self, cfg: Config, engine: Engine
+    ) -> None:
+        command.upgrade(cfg, "head")
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO users (id, github_id, login, github_token_encrypted, created_at, "
+                    "last_login_at) VALUES ('u1', 1, 'octocat', 'x', now(), now())"
+                )
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO audit_log (created_at, actor_user_id, actor_login, action, "
+                    "run_id, detail) VALUES (now(), 'u1', 'octocat', 'run.approved', "
+                    "'a-run-that-is-gone', 'result=completed')"
+                )
+            )
+            connection.execute(text("DELETE FROM users WHERE id = 'u1'"))
+            row = connection.execute(
+                text("SELECT actor_user_id, actor_login, run_id FROM audit_log")
+            ).one()
+        assert tuple(row) == (None, "octocat", "a-run-that-is-gone")
+
+    def test_the_audit_log_ids_count_up_by_themselves(self, cfg: Config, engine: Engine) -> None:
+        command.upgrade(cfg, "head")
+        with engine.begin() as connection:
+            for _ in range(3):
+                connection.execute(
+                    text(
+                        "INSERT INTO audit_log (created_at, actor_login, action) "
+                        "VALUES (now(), 'local', 'run.created')"
+                    )
+                )
+            ids = [r[0] for r in connection.execute(text("SELECT id FROM audit_log ORDER BY id"))]
+        assert ids == sorted(set(ids)) and len(ids) == 3
+
+    def test_a_database_at_the_previous_version_upgrades_with_its_data(
+        self, cfg: Config, engine: Engine
+    ) -> None:
+        command.upgrade(cfg, "0003")
+        _seed_run_with_children(engine)
+        command.upgrade(cfg, "head")
+        assert _count(engine, "solve_runs") == 1
+        assert _count(engine, "audit_log") == 0
 
     def test_a_full_round_trip_works(self, cfg: Config, engine: Engine) -> None:
         command.upgrade(cfg, "head")

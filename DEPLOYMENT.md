@@ -175,14 +175,153 @@ What that means in practice:
 - This is why the stack is published on `127.0.0.1` only, and why this guide says "a machine you
   trust".
 
-Do not put this on the open internet as it is. The next hardening step (rate limits, quotas, an
-allowlist of users, and replacing the raw socket with a restricted one or a separate machine for
-tests) is a separate piece of work (TASK-023 in `TASKS.md`).
+### What you can do about it, from weakest to strongest
+
+None of these is free, and none makes it safe to give strangers a login on a machine that holds
+anything you care about. They stack: use as many as you can.
+
+| Option | What it protects against | What it does **not** protect against | Cost |
+| :--- | :--- | :--- | :--- |
+| **The socket proxy** (`docker-compose.proxy.yml`, below) | A flaw in the API that runs a command inside another container, makes volumes or networks, builds images, or reads system information. | A flaw that asks Docker to *create a container* with the host's disk mounted or extra privileges. The proxy sees which call was made, not what is in it. It also allows pulling an image. | Low: one extra container. |
+| **gVisor or Kata** (`SANDBOX_RUNTIME`, below) | A hostile repository's tests escaping from their container into the host's kernel. | A flaw in the API itself. It only hardens the *test* containers. | Medium: install the runtime on the Docker host. Some test suites behave differently under it. |
+| **Rootless Docker** | Almost everything above: if the Docker daemon itself runs as an ordinary user, "control of Docker" is only control of that user, not of the machine. | Reading that user's files, and using their network. | Medium: set up Docker rootless; no ports below 1024, some features missing. |
+| **A separate machine for the tests** (`DOCKER_HOST=ssh://...` or `tcp://...` over TLS) | Everything: the API host never has a Docker daemon of its own, and the machine that does holds nothing but throwaway test runs. | Anything on the test machine itself. | Higher: a second machine, and the workspace folders must be on both (see the note on `SANDBOX_HOST_WORKSPACE_ROOT`). |
+
+If you only do one thing beyond "a machine I trust": **use rootless Docker, or a machine that holds
+nothing else.** If you do not control who signs in, do both of those and use `ALLOWED_GITHUB_USERS`.
+
+### Using the socket proxy
+
+```
+docker compose -f docker-compose.yml -f docker-compose.proxy.yml up --build -d
+```
+
+The API container then has no socket, and `DOCKER_HOST` points at `docker-proxy`, a small container
+that holds the socket (read-only) and passes on only what the sandbox runner does: create, start,
+wait for, read the logs of, kill and remove a container, and check that an image exists. It is on
+a private network shared only with the API. It was checked for real: a test run works through it
+(a passing test, a failing one, and one killed for running too long), and starting a command in a
+container, listing or creating volumes and networks, building an image, reading system information
+and reaching the swarm are all refused. The image is pinned by digest, so a moved tag cannot change it.
+
+To check what it refuses yourself, once it is running:
+
+```
+docker compose exec api python -c "import docker; c = docker.from_env(); print(c.volumes.list())"
+```
+
+That should fail with a "403 Forbidden" error, not list volumes. Starting a command inside a
+container is refused the same way. What it does *not* stop is creating a container with extra
+privileges: the proxy sees that a container is being created, not what is asked of it. That is the
+limit described in the table above, and why the proxy is a reduction and not a fix.
+
+### Using gVisor (or Kata)
+
+Install the runtime on the Docker host following its own guide (for gVisor:
+<https://gvisor.dev/docs/user_guide/install/>), check that `docker run --runtime=runsc hello-world`
+works, then set in `.env`:
+
+```
+SANDBOX_RUNTIME=runsc
+```
+
+and restart. Every test container, and the install phase if you turn it on, then runs under it.
+If a repository's tests fail only under gVisor, that is a compatibility gap in the runtime, not
+a sign that something is broken here.
+
+### Putting the tests on another machine
+
+Set `DOCKER_HOST` for the API container to the other machine's Docker (`ssh://user@host`, or
+`tcp://host:2376` with TLS client certificates mounted in, as the Docker documentation describes)
+and remove the socket mount. Docker resolves the workspace folder **on that machine**, so
+`WORKSPACE_HOST_DIR`/`SANDBOX_HOST_WORKSPACE_ROOT` must name a folder that exists on it with the
+clone in it (a shared network folder, mounted at the same path on both). This needs thought
+for your network, which is why it is described here and not shipped as a ready-made file.
+
+## Limits, quotas and who may sign in
+
+These protect a shared server from one person using it all up, and from people you did not invite.
+They apply only with `AUTH_MODE=github`. Without sign-in there is one trusted operator and nothing
+is limited. All of them are in `.env` (see `.env.example`); `0` switches a limit off.
+
+| Setting | Default | What it does |
+| :--- | :--- | :--- |
+| `ALLOWED_GITHUB_USERS` | empty (anyone) | Comma separated GitHub logins or ids: `octocat,id:583231`. Anyone else is turned away at sign-in. Prefer ids for people you rely on: a login can be given up and claimed by someone else. |
+| `MAX_ACTIVE_RUNS_PER_USER` | 2 | Runs one person may have working at once (waiting or running). A run waiting for a decision does not count. |
+| `MAX_RUNS_PER_USER_PER_DAY` | 20 | Runs one person may start in 24 hours, whatever became of them. |
+| `MAX_ACTIVE_RUNS_TOTAL` | 4 | Runs the whole server works on at once. Size this to your machine: each run uses a clone, an LLM call and a test container. |
+| `RATE_LIMIT_READS_PER_MINUTE` | 300 | Requests that only look (the page refreshes itself, so this is generous). |
+| `RATE_LIMIT_WRITES_PER_MINUTE` | 20 | Requests that change something (start, approve, cancel). |
+| `RATE_LIMIT_AUTH_PER_MINUTE` | 30 | Sign-in attempts per client address. |
+| `MAX_REQUEST_BYTES` | 65536 | The largest request the API reads (this limit applies without sign-in too). |
+| `API_DOCS_ENABLED` | true | Set to `false` on a server others can reach: it removes `/docs`, `/redoc` and `/openapi.json`. |
+
+A person over a limit gets a plain message and a `Retry-After` header; nobody else is affected.
+
+**Things to know:**
+
+- **The counters live in the API's memory.** They start again from zero when you restart it, and
+  they are not shared between several API processes. This project runs one process, so that is
+  fine; if you run more, put the limits in the reverse proxy as well.
+- **Removing someone from `ALLOWED_GITHUB_USERS` takes effect at once** for open sessions, after
+  you edit `.env` and restart the API (`docker compose up -d`). Their data stays; they just cannot
+  get in.
+- **A server restart stops runs that were working.** They are marked failed with a clear message
+  when the API starts again, so they do not hold a quota place for ever. A run waiting for a
+  decision is left alone.
+- **Behind a reverse proxy**, the API sees the proxy as the client for the sign-in limit. Tell
+  uvicorn to trust the forwarding header from your proxy only, by adding a line to `.env`:
+  `FORWARDED_ALLOW_IPS=<the proxy's address or network>` (for example `172.18.0.0/16`; uvicorn
+  reads this variable itself). Never `*`: that would let anyone claim to be anyone, and defeat the
+  limit. Until you set it, the sign-in limit counts all visitors together.
+
+## The audit log
+
+Everything that matters later is written to the `audit_log` table, and to the API's log: signing
+in, being turned away, signing out, starting a run, approving or rejecting a patch (with who, the
+outcome and the pull request), and cancelling. Each person can read their own entries:
+
+```
+GET /api/v1/audit
+```
+
+To read everything as the operator:
+
+```
+docker compose exec db psql -U issue_solver issue_solver -c "SELECT created_at, action, actor_login, run_id, detail FROM audit_log ORDER BY id DESC LIMIT 50"
+```
+
+The application only ever adds rows. That is a promise of the code, not of the database: someone
+with access to the database can change them. If you need more, give the API's database user no
+`UPDATE` or `DELETE` on this table. Writing an entry never stops the action it describes; if the
+write fails, the failure is logged loudly and the entry is still in the API's log.
 
 ## Sharing it with other people
 
 Right now only this machine can open it. To let other people use it you need a real address with
 https, because the sign-in only works properly that way (the session cookie is marked secure).
+
+**Before you do, go through this list. Every item is there because of something concrete.**
+
+- [ ] `AUTH_MODE=github`, so that nobody uses your own GitHub token.
+- [ ] `ALLOWED_GITHUB_USERS` set to the people you invite. Empty means *any* GitHub account in the
+      world may sign in and start runs (the API logs a warning at start-up if so).
+- [ ] `API_DOCS_ENABLED=false`, so the API does not publish a map of itself.
+- [ ] `SANDBOX_SETUP_ENABLED` left `false`. Turned on, a repository's install commands run with
+      network access, on behalf of whoever you let in.
+- [ ] The limits in "Limits, quotas and who may sign in" set for your machine, in particular
+      `MAX_ACTIVE_RUNS_TOTAL`.
+- [ ] The Docker socket handled: **at least** rootless Docker or a machine that holds nothing else,
+      plus the proxy overlay. See "The Docker socket". Read the table; the proxy alone is not enough.
+- [ ] A reverse proxy with a real certificate in front (steps below), which also adds
+      `Strict-Transport-Security` for the web app (the API adds its own over https).
+- [ ] Rate limiting at the proxy too, for the traffic that never reaches the API's own counters
+      (unsigned requests are refused cheaply, but not for free).
+- [ ] A backup of the database that you have restored at least once.
+- [ ] `docker compose logs api` read once after a few days, for the "Rate limit reached", "Sign-in
+      refused" and "audit" lines.
+
+**Steps:**
 
 1. Put a reverse proxy with a certificate (Caddy, nginx, Traefik) in front of the two published
    ports. The browser must reach the web app and the API on addresses you control, for example
@@ -191,11 +330,15 @@ https, because the sign-in only works properly that way (the session cookie is m
 3. In `.env`: `OAUTH_REDIRECT_URL=https://solver-api.example.com/auth/callback`,
    `WEB_APP_URL=https://solver.example.com`, `CORS_ALLOWED_ORIGINS=https://solver.example.com`,
    `PUBLIC_API_URL=https://solver-api.example.com`.
-4. `docker compose up --build -d` (the web app has to be rebuilt for the new API address).
+4. `docker compose up --build -d` (the web app has to be rebuilt for the new API address: its
+   Content-Security-Policy names the API, and that is fixed when the image is built).
 
 The two addresses must share a parent domain (as above), or the browser will not send the cookie.
-**Do this only after the hardening work above.** Every person who signs in gets to run code
-(through the agent) on your machine's Docker.
+
+**What this is, and is not.** With the list done, this is a reasonable setup for a small team that
+you know. It is **not** a service you should offer to the public: a person you let in can still
+make your machine clone repositories and run their test suites, each run costs you LLM calls, and
+the Docker risk above is reduced, not gone.
 
 ## Troubleshooting
 
@@ -219,7 +362,8 @@ The two addresses must share a parent domain (as above), or the browser will not
 | :--- | :--- |
 | `docker-compose.yml` | The four services, their health checks and what they may do |
 | `docker/api/Dockerfile`, `entrypoint.sh`, `healthcheck.py` | The API image; the entrypoint applies migrations, then starts it |
-| `docker/web/Dockerfile`, `nginx.conf` | The web image: a static build served by unprivileged nginx |
+| `docker/web/Dockerfile`, `nginx.conf`, `security-headers.inc` | The web image: a static build served by unprivileged nginx, with a Content-Security-Policy that names the API (set at build time) |
+| `docker-compose.proxy.yml` | Optional overlay: the API loses the Docker socket and uses a filtering proxy instead (a reduction, not a fix) |
 | `docker/sandbox/Dockerfile` | The image tests run in (built by the `sandbox-image` service) |
 | `.dockerignore` | Keeps `.env`, `.git`, data and clones out of every image |
 | `.env` (yours, not in git) | All secrets and settings; `.env.example` explains them |

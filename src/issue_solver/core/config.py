@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from issue_solver.core.allowlist import Allowlist, parse_allowlist
 from issue_solver.core.crypto import is_valid_key
 
 # Dummy values shipped in .env.example, e.g. "sk-ant-your_key_here" or "ghp_your_token_here".
@@ -19,6 +20,8 @@ _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "[::1]"})
 # GitHub OAuth scopes are lower-case words, ``:`` and ``_``, separated by spaces or commas.
 _SCOPE = re.compile(r"[a-z:_]+(?:[ ,]+[a-z:_]+)*")
 CALLBACK_PATH = "/auth/callback"
+# A Docker runtime name: "runsc" (gVisor), "kata", "runc"...
+_RUNTIME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 # A folder on the Docker host: absolute on Linux/macOS ("/srv/work") or Windows ("C:\work").
 _HOST_PATH = re.compile(r"(?:/|[A-Za-z]:[\\/])[^\x00\r\n]+")
 
@@ -120,6 +123,25 @@ class Settings(BaseSettings):
     github_oauth_base_url: str = "https://github.com"
     github_api_base_url: str = "https://api.github.com"
 
+    # Who may sign in, and how much each person may do (TASK-023). This is all for
+    # AUTH_MODE=github: in local mode there is one trusted operator and none of it applies.
+    # Every number is "per minute", "at once" or "per day"; 0 switches that limit off.
+    # Comma separated GitHub logins or ids (octocat, id:583231). Empty lets any GitHub account in.
+    allowed_github_users: str = ""
+    rate_limit_reads_per_minute: int = Field(default=300, ge=0, le=100_000)
+    rate_limit_writes_per_minute: int = Field(default=20, ge=0, le=100_000)
+    # Per client address, for the sign-in routes (there is no user yet to count).
+    rate_limit_auth_per_minute: int = Field(default=30, ge=0, le=100_000)
+    max_active_runs_per_user: int = Field(default=2, ge=0, le=1_000)
+    max_runs_per_user_per_day: int = Field(default=20, ge=0, le=100_000)
+    max_active_runs_total: int = Field(default=4, ge=0, le=1_000)
+    # Largest request body the API reads. Every legitimate request is a few hundred bytes.
+    max_request_bytes: int = Field(default=65_536, gt=0, le=10_000_000)
+    # /docs, /redoc and /openapi.json. Turn off on a server that other people can reach.
+    api_docs_enabled: bool = True
+    # Docker runtime for the test containers, e.g. "runsc" (gVisor). Empty means Docker's default.
+    sandbox_runtime: str | None = None
+
     # Agent defaults
     max_retries: int = Field(default=3, ge=1, le=10)
     workspace_root: Path = Path("./workspaces")
@@ -136,6 +158,7 @@ class Settings(BaseSettings):
         "oauth_redirect_url",
         "token_encryption_key",
         "sandbox_host_workspace_root",
+        "sandbox_runtime",
         mode="before",
     )
     @classmethod
@@ -144,6 +167,29 @@ class Settings(BaseSettings):
         if isinstance(value, str) and not value.strip():
             return None
         return value
+
+    @field_validator("sandbox_runtime")
+    @classmethod
+    def _runtime_must_be_a_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if _RUNTIME.fullmatch(value.strip()) is None:
+            raise ValueError("SANDBOX_RUNTIME must be a runtime name such as runsc or kata")
+        return value.strip()
+
+    @field_validator("allowed_github_users")
+    @classmethod
+    def _allowlist_must_be_readable(cls, value: str) -> str:
+        try:
+            parse_allowlist(value)
+        except ValueError as exc:
+            raise ValueError(f"ALLOWED_GITHUB_USERS: {exc}") from exc
+        return value
+
+    @property
+    def allowlist(self) -> Allowlist:
+        """The accounts allowed to sign in (open to everyone when the setting is empty)."""
+        return parse_allowlist(self.allowed_github_users)
 
     @field_validator("sandbox_host_workspace_root")
     @classmethod

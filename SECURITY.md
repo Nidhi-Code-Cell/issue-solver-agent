@@ -91,21 +91,36 @@ app and the API must therefore share a site: use `localhost` for both in develop
 behind a reverse proxy or two sub-domains of the same domain.
 
 **Residual risks.** Sign-in does not by itself make the server safe to expose: it still runs the repository's
-tests in Docker on behalf of anyone who can sign in, can be flooded with runs, and has no user allowlist or
-quota (TASK-023). Anyone with a GitHub account can sign in. A stolen session cookie (for example from a user's
-own infected machine) acts as that user until it expires or they sign out. Revoke access at any time from
-GitHub: Settings, Applications, Authorized OAuth Apps.
+tests in Docker on behalf of anyone who can sign in (section 2c reduces and bounds this; it does not remove it).
+A stolen session cookie (for example from a user's own infected machine) acts as that user until it expires or they
+sign out. Revoke access at any time from GitHub: Settings, Applications, Authorized OAuth Apps.
 
 ### 2b. Running the API in a container (`docker-compose.yml`)
 
 | Concern | What is done | What remains |
 | :--- | :--- | :--- |
-| **The Docker socket** | The API container mounts `/var/run/docker.sock` to start test containers. Whoever controls the socket controls Docker, which is root on the host. The compose file and `DEPLOYMENT.md` say so in plain words. | A flaw in the API (not in the tested code) would give root on the host. Replacing the raw socket with a restricted proxy, or tests on a separate machine, is TASK-023. Until then: a trusted machine only. |
-| **Exposure** | Every published port is bound to `127.0.0.1`. The database is not published at all. | Reaching it from other machines needs a reverse proxy with https, after TASK-023. |
+| **The Docker socket** | The API container mounts `/var/run/docker.sock` to start test containers. Whoever controls the socket controls Docker, which is root on the host. The compose file and `DEPLOYMENT.md` say so in plain words. The optional `docker-compose.proxy.yml` removes the socket from the API (section 2c). | A flaw in the API (not in the tested code) would give root on the host, unless Docker is rootless or on another machine. |
+| **Exposure** | Every published port is bound to `127.0.0.1`. The database is not published at all. | Reaching it from other machines needs a reverse proxy with https and the checklist in `DEPLOYMENT.md`. |
 | **Secrets** | `.env` is excluded from every build (`.dockerignore`); settings reach the API as environment variables when it starts; no image has a secret in a layer; the compose file holds no secret value (required ones are `${VARIABLE:?}`). The test containers still get no environment. | Docker `inspect` shows the API's environment to anyone with Docker access. |
-| **Privileges** | `api` and `web` run as non-root users, with a read-only root filesystem, `cap_drop: ALL` and `no-new-privileges`. | The API user is in the socket's group, which is the risk above. |
+| **Privileges** | `api` and `web` run as non-root users, with a read-only root filesystem, `cap_drop: ALL` and `no-new-privileges`. | Without the proxy overlay the API user is in the socket's group, which is the risk above. |
 | **Bind-mount path** | `SANDBOX_HOST_WORKSPACE_ROOT` makes the runner mount the run's folder by its *host* path; only the run's own folder name is taken from inside the container, after the single-directory check. | The setting is trusted configuration, validated as a plain absolute path with no `..`. |
 | **Database** | A password from `.env` (`${POSTGRES_PASSWORD:?}`), a named volume, the migrations tested on a real PostgreSQL. | Backups are the operator's job (`DEPLOYMENT.md`). |
+
+### 2c. Exposing it to other people (TASK-023)
+
+This section is about what happens when people you did not write the code for can sign in. All of the
+per-user controls apply only with `AUTH_MODE=github`; without sign-in there is one trusted operator.
+
+| Concern | What is done | What remains |
+| :--- | :--- | :--- |
+| **Who may sign in** | `ALLOWED_GITHUB_USERS` (logins or `id:` numbers). Checked at sign-in (nothing is stored for a refused account: no user, no token, no session) and on **every** request, so removing a name locks that person out at once. | Empty means anyone with a GitHub account. A login can be given up and claimed by someone else: use ids for people you rely on. |
+| **One person using it all up** | Sliding-window rate limits per user for reads and for writes, and per client address for the sign-in routes; run quotas (in progress per user, per day per user, in progress overall) checked and applied in one step so parallel requests cannot both take the last place. A refused request is `429` with `Retry-After`. | Counters are in the API's memory: they reset on restart and are not shared between processes. Floods of anonymous traffic belong to the reverse proxy. |
+| **Quota places that never come back** | A run left `queued` or `running` by a restart can never finish; when the API starts those runs are marked failed. | A run that hangs without a restart is cancelled by its owner (Cancel works on queued and running runs), which frees the place. |
+| **Oversized requests** | Bodies over `MAX_REQUEST_BYTES` are refused with `413`, by declared size *and* by counting what arrives (chunked, understated or endless), before the application reads them. A framework's own "bad body" answer cannot hide it. | Slow-loris style trickling is for the reverse proxy and uvicorn's timeouts. |
+| **Headers** | API: `nosniff`, no framing, no referrer, no permissions, `no-store` on all data, HSTS over https, and a CSP that allows nothing to load. Web app: a CSP naming only its own files, GitHub's avatar host and the API; the API's address is validated and written in when the image is built. | HSTS for the web app belongs to whatever terminates TLS. The docs pages (`/docs`) need a weaker policy; switch them off with `API_DOCS_ENABLED=false`. |
+| **The install phase** | Off unless `SANDBOX_SETUP_ENABLED=true`. Never set by the compose files. A warning is logged at start if it is on while people sign in. | When on, section 1a's residual risks apply to every user you let in. |
+| **The Docker socket** | The overlay `docker-compose.proxy.yml` removes it from the API and passes on only the calls the runner makes (it refuses running a command in a container, volumes, networks, builds, system information). `SANDBOX_RUNTIME` runs test containers under gVisor or Kata. `DEPLOYMENT.md` lays out rootless Docker and a separate machine. | The proxy filters by *which* call, not by *what is in it*: a flaw in the API could still ask for a container with the host's disk mounted. Only rootless Docker or a separate machine removes that. |
+| **Accountability** | `audit_log` records sign-ins, refusals, sign-outs, run creation, approvals, rejections and cancellations with who, when, the run and the outcome. Each user can read only their own. A failed write is logged loudly and never blocks the action. Entries are one line, secrets removed. | Append-only is a promise of the code: someone with database access can edit rows. Withhold `UPDATE`/`DELETE` on the table from the API's database user if you need more. |
 
 ---
 

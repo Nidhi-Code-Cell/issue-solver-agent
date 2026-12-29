@@ -24,7 +24,7 @@ An AI-powered **GitHub Issue Solver Agent** built with **Python**, **LangGraph**
 | [TASKS.md](TASKS.md) | Phased implementation roadmap with task-level acceptance criteria |
 | [AGENTS.md](AGENTS.md) | Mandatory workflow instructions for Kiro CLI |
 | [SECURITY.md](SECURITY.md) | Docker sandboxing rules, secret handling, and GitHub safety boundaries |
-| [DEPLOYMENT.md](DEPLOYMENT.md) | One-command start with Docker Compose (PostgreSQL, web, API), step by step |
+| [DEPLOYMENT.md](DEPLOYMENT.md) | One-command start with Docker Compose (PostgreSQL, web, API), the Docker socket, limits, the audit log, and a checklist before sharing |
 | [TESTING.md](TESTING.md) | Unit, integration, sandbox, and CI testing strategy |
 | [API_CONTRACTS.md](API_CONTRACTS.md) | FastAPI endpoints, request/response schemas, and agent interfaces |
 | [DATABASE_DESIGN.md](DATABASE_DESIGN.md) | Relational schema and LangGraph checkpointer persistence |
@@ -200,11 +200,24 @@ each other), turn on sign-in. Read `SECURITY.md` section 2a first.
 6. Open <http://localhost:8000/auth/login>, allow access on GitHub, and you are signed in. Check with
    <http://localhost:8000/auth/me>. The API page <http://localhost:8000/docs> now works as you.
 
-> **The web UI has no login screen yet** (it comes with the next task), so in `github` mode the UI shows "Not signed
-> in" errors. Until then use the API page above, or keep `AUTH_MODE=local` for the UI.
+> **The web UI has a sign-in screen.** In `github` mode it shows **Sign in with GitHub** first, then a menu with your
+> name and **Sign out**. The API page <http://localhost:8000/docs> also works as you once you are signed in.
 
 In `github` mode a run always uses the token of the person who started it, never your `GITHUB_TOKEN`; the reviewer
 recorded with an approval is the signed-in account; and nobody can see or change another person's run.
+
+**Before you let other people in**, set who may, and how much (all in `.env`, see `.env.example`):
+
+- `ALLOWED_GITHUB_USERS=octocat,id:583231` limits sign-in to the people you name. Left empty, **any GitHub account**
+  can sign in and start runs.
+- Each person is limited to 2 runs at once, 20 a day, and 20 changes a minute, and the server as a whole to 4 runs at
+  once (`MAX_ACTIVE_RUNS_PER_USER`, `MAX_RUNS_PER_USER_PER_DAY`, `RATE_LIMIT_WRITES_PER_MINUTE`,
+  `MAX_ACTIVE_RUNS_TOTAL`). Someone over a limit is told why and when to try again.
+- `API_DOCS_ENABLED=false` hides `/docs` on a server others can reach.
+- `GET /api/v1/audit` shows you your own history: sign-ins, runs, approvals, rejections.
+
+Read [DEPLOYMENT.md](DEPLOYMENT.md), especially **"The Docker socket"** and the checklist under **"Sharing it with
+other people"**, before you put this anywhere other people can reach.
 
 ---
 

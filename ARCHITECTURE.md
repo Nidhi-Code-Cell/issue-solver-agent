@@ -60,6 +60,23 @@ token encryption in `core/crypto.py`. Every run belongs to a user (`solve_runs.u
 scoped to the caller, and the run's graph is built with *that user's* GitHub token (`build_node_deps`). See
 `SECURITY.md` section 2a.
 
+### Limits, allowlist and audit (`AUTH_MODE=github`)
+
+Three small parts keep a shared server usable and accountable; none of them applies in `local` mode.
+
+- `core/allowlist.py` parses `ALLOWED_GITHUB_USERS`. It is asked at sign-in and again inside `get_principal`, so a
+  name removed from the list stops working at once, not when the session ends.
+- `api/limits.py` holds a `SlidingWindowLimiter` per kind of request (reads, writes, sign-in per address) in a
+  `Limits` object on `app.state`, and `check_run_quota`. The quota check and the run's creation happen inside one
+  lock (`Limits.admission`), so requests that arrive together cannot both take the last place. Counters are in
+  memory: one API process is assumed.
+- `db/audit_repository.py` appends to `audit_log`. It never raises: a failed write is logged and the action goes on.
+
+Two ASGI middlewares in `api/middleware.py` wrap every request, whatever the mode: `RequestSizeLimitMiddleware`
+(`413`) and `SecurityHeadersMiddleware`. At start the API also marks runs that were `queued` or `running` as
+failed (`RunRepository.fail_orphaned_runs`): runs execute on this process's threads, so after a start none can
+still be working, and left alone they would hold quota places for ever.
+
 ### Web UI (`web/`)
 
 A single-page app (React + Vite + TypeScript + Tailwind) outside the Python package. It only uses the
