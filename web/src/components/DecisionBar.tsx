@@ -11,6 +11,7 @@ import {
 } from "../lib/reviewer";
 import { shortRepo } from "../lib/validation";
 import { ErrorBanner } from "./ErrorBanner";
+import { Icon } from "./Icon";
 
 interface Props {
   run: RunDetail;
@@ -21,8 +22,8 @@ interface Props {
 type Mode = "idle" | "confirm-approve" | "confirm-reject" | "sending-approve" | "sending-reject" | "sent";
 
 const INPUT =
-  "mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm shadow-sm " +
-  "focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:bg-slate-100 " +
+  "mt-1.5 block w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm shadow-sm transition " +
+  "focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-100 disabled:bg-slate-100 " +
   "aria-[invalid=true]:border-red-400";
 
 /** The branch name the agent will push, as documented in SECURITY.md. */
@@ -99,9 +100,14 @@ export function DecisionBar({ run, onDecided }: Props) {
   return (
     <section
       aria-label="Your decision"
-      className="sticky bottom-4 z-10 rounded-xl border border-slate-300 bg-white p-5 shadow-lg"
+      className="animate-fade-up sticky bottom-4 z-10 rounded-2xl border border-indigo-200 bg-white/95 p-6 shadow-lift ring-1 ring-indigo-100 backdrop-blur"
     >
-      <h3 className="text-base font-semibold">Your decision</h3>
+      <h3 className="flex items-center gap-2.5 text-lg font-semibold tracking-tight text-slate-900">
+        <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600 ring-1 ring-inset ring-indigo-100">
+          <Icon name="eye" className="h-4 w-4" />
+        </span>
+        Your decision
+      </h3>
       <p className="mt-1 text-sm text-slate-600">
         Nothing is pushed until you approve. Approving opens a pull request that you review and merge on GitHub.
       </p>
@@ -176,14 +182,14 @@ export function DecisionBar({ run, onDecided }: Props) {
             <button
               type="button"
               onClick={() => askToConfirm("confirm-approve")}
-              className="rounded-md bg-green-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-green-300"
+              className="rounded-lg bg-green-600 px-5 py-2.5 text-sm font-semibold text-white shadow-md shadow-green-600/20 transition hover:-translate-y-px hover:bg-green-700 focus:outline-none focus-visible:ring-4 focus-visible:ring-green-200 active:translate-y-0"
             >
               Approve &amp; open PR
             </button>
             <button
               type="button"
               onClick={() => askToConfirm("confirm-reject")}
-              className="rounded-md bg-red-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-red-300"
+              className="rounded-lg border border-red-200 bg-white px-5 py-2.5 text-sm font-semibold text-red-700 shadow-sm transition hover:border-red-300 hover:bg-red-50 focus:outline-none focus-visible:ring-4 focus-visible:ring-red-100"
             >
               Reject
             </button>
@@ -200,14 +206,14 @@ export function DecisionBar({ run, onDecided }: Props) {
               <button
                 type="button"
                 onClick={() => void send(true)}
-                className="rounded-md bg-green-600 px-4 py-2 text-sm font-semibold text-white hover:bg-green-700"
+                className="rounded-lg bg-green-600 px-5 py-2.5 text-sm font-semibold text-white shadow-md shadow-green-600/20 transition hover:bg-green-700 focus:outline-none focus-visible:ring-4 focus-visible:ring-green-200"
               >
                 Yes, approve and open the PR
               </button>
               <button
                 type="button"
                 onClick={() => setMode("idle")}
-                className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                className="rounded-lg border border-slate-300 bg-white px-5 py-2.5 text-sm font-medium text-slate-700 shadow-sm transition hover:bg-slate-50 focus:outline-none focus-visible:ring-4 focus-visible:ring-slate-200"
               >
                 Go back
               </button>
@@ -224,14 +230,14 @@ export function DecisionBar({ run, onDecided }: Props) {
               <button
                 type="button"
                 onClick={() => void send(false)}
-                className="rounded-md bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700"
+                className="rounded-lg bg-red-600 px-5 py-2.5 text-sm font-semibold text-white shadow-md shadow-red-600/20 transition hover:bg-red-700 focus:outline-none focus-visible:ring-4 focus-visible:ring-red-200"
               >
                 Yes, reject it
               </button>
               <button
                 type="button"
                 onClick={() => setMode("idle")}
-                className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                className="rounded-lg border border-slate-300 bg-white px-5 py-2.5 text-sm font-medium text-slate-700 shadow-sm transition hover:bg-slate-50 focus:outline-none focus-visible:ring-4 focus-visible:ring-slate-200"
               >
                 Go back
               </button>

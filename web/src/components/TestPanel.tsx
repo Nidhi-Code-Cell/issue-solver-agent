@@ -1,4 +1,5 @@
 import { testSummary } from "../lib/testSummary";
+import { Icon } from "./Icon";
 
 interface Props {
   passed: boolean | null;
@@ -27,9 +28,14 @@ export function TestPanel({ passed, output, sandboxImage, setupCommand }: Props)
   ].filter(Boolean);
 
   return (
-    <section aria-label="Test results" className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+    <section aria-label="Test results" className="animate-fade-up rounded-2xl border border-slate-200/80 bg-white p-6 shadow-card">
       <div className="flex flex-wrap items-center gap-3">
-        <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-500">Docker test run</h3>
+        <h3 className="flex items-center gap-2.5 text-xs font-semibold uppercase tracking-wider text-slate-500">
+          <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600 ring-1 ring-inset ring-indigo-100">
+            <Icon name="flask" className="h-3.5 w-3.5" />
+          </span>
+          Docker test run
+        </h3>
         <Badge passed={passed} />
         {summary && <span className="font-mono text-xs text-slate-600">{summary}</span>}
       </div>
@@ -37,13 +43,13 @@ export function TestPanel({ passed, output, sandboxImage, setupCommand }: Props)
 
       {output && (
         <details className="mt-3">
-          <summary className="cursor-pointer text-sm font-medium text-blue-700 hover:text-blue-900">
+          <summary className="cursor-pointer text-sm font-medium text-indigo-700 transition hover:text-indigo-900">
             Show the full test log
           </summary>
           <pre
             tabIndex={0}
             aria-label="Test log"
-            className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-md bg-slate-900 p-3 text-xs text-slate-100"
+            className="mt-3 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-slate-900 p-4 font-mono text-xs leading-relaxed text-slate-100 shadow-inner"
           >
             {output}
           </pre>
