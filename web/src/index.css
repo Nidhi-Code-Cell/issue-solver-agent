@@ -1,5 +1,8 @@
 @import "tailwindcss";
 
+/* Dark mode is switched by a `dark` class on <html> (see lib/theme.ts), not by the device alone. */
+@custom-variant dark (&:where(.dark, .dark *));
+
 /*
  * The look of the app: fonts, shadows and the few animations it uses. Everything is built in (no
  * fonts or images are loaded from the internet), because the page's Content-Security-Policy only
@@ -76,6 +79,98 @@ body {
     radial-gradient(60rem 28rem at 50% -8rem, rgb(99 102 241 / 0.12), transparent 70%),
     radial-gradient(40rem 20rem at 100% 0, rgb(139 92 246 / 0.08), transparent 70%);
   background-repeat: no-repeat;
+}
+
+/*
+ * Dark mode. Every component is written with the light colours; here the same colour names are
+ * pointed at dark values, so one place decides how the dark look reads:
+ *  - the grey scale is turned upside down (page, card and text swap places),
+ *  - the pale tints (-50 to -300) of each accent become deep, see-through versions,
+ *  - the strong colours used for buttons and dots (-400 to -700) stay as they are,
+ *  - text in an accent colour becomes light, and white surfaces become the card colour.
+ */
+.dark {
+  color-scheme: dark;
+  --surface: oklch(20.5% 0.04 265);
+
+  --color-slate-50: oklch(14.5% 0.04 265);
+  --color-slate-100: oklch(25.5% 0.04 262);
+  --color-slate-200: oklch(31% 0.04 259);
+  --color-slate-300: oklch(39% 0.044 257);
+  --color-slate-400: oklch(55.4% 0.046 257.4);
+  --color-slate-500: oklch(70.4% 0.04 256.8);
+  --color-slate-600: oklch(84% 0.022 253);
+  --color-slate-700: oklch(90% 0.014 255);
+  --color-slate-800: oklch(94.5% 0.009 248);
+  --color-slate-900: oklch(98.4% 0.003 248);
+
+  --color-green-50: oklch(30% 0.07 150 / 0.4);
+  --color-green-100: oklch(34% 0.09 150 / 0.55);
+  --color-green-200: oklch(42% 0.1 150);
+  --color-green-300: oklch(52% 0.12 150);
+  --color-emerald-50: oklch(30% 0.07 165 / 0.4);
+  --color-emerald-100: oklch(34% 0.09 165 / 0.55);
+  --color-red-50: oklch(30% 0.09 25 / 0.4);
+  --color-red-100: oklch(34% 0.11 25 / 0.55);
+  --color-red-200: oklch(43% 0.13 25);
+  --color-red-300: oklch(53% 0.15 25);
+  --color-amber-50: oklch(32% 0.07 80 / 0.4);
+  --color-amber-100: oklch(36% 0.09 80 / 0.55);
+  --color-amber-200: oklch(46% 0.1 80);
+  --color-amber-300: oklch(56% 0.12 80);
+  --color-blue-50: oklch(30% 0.08 255 / 0.4);
+  --color-blue-100: oklch(34% 0.1 255 / 0.55);
+  --color-blue-200: oklch(43% 0.12 255);
+  --color-blue-300: oklch(53% 0.14 255);
+  --color-indigo-50: oklch(30% 0.09 277 / 0.4);
+  --color-indigo-100: oklch(34% 0.11 277 / 0.55);
+  --color-indigo-200: oklch(44% 0.13 277);
+  --color-indigo-300: oklch(54% 0.15 277);
+  --color-violet-300: oklch(54% 0.15 293);
+}
+
+.dark .bg-white {
+  background-color: var(--surface);
+}
+.dark .bg-white\/80 {
+  background-color: color-mix(in oklab, var(--surface) 80%, transparent);
+}
+.dark .bg-white\/95 {
+  background-color: color-mix(in oklab, var(--surface) 95%, transparent);
+}
+
+.dark :is(.text-green-700, .text-green-800, .text-green-900, .text-green-950) {
+  color: oklch(85% 0.13 150);
+}
+.dark :is(.text-emerald-600, .text-emerald-700) {
+  color: oklch(80% 0.14 165);
+}
+.dark :is(.text-red-500, .text-red-600, .text-red-700, .text-red-800, .text-red-950) {
+  color: oklch(82% 0.11 25);
+}
+.dark :is(.text-amber-600, .text-amber-800, .text-amber-900) {
+  color: oklch(86% 0.12 85);
+}
+.dark :is(.text-blue-700, .text-blue-800, .text-blue-900) {
+  color: oklch(84% 0.09 255);
+}
+.dark :is(.text-indigo-500, .text-indigo-600, .text-indigo-700, .text-indigo-900) {
+  color: oklch(82% 0.1 277);
+}
+
+.dark body {
+  background-image:
+    radial-gradient(60rem 28rem at 50% -8rem, rgb(99 102 241 / 0.22), transparent 70%),
+    radial-gradient(40rem 20rem at 100% 0, rgb(217 70 239 / 0.1), transparent 70%);
+}
+.dark .skeleton {
+  background: linear-gradient(
+    90deg,
+    oklch(25.5% 0.04 262) 25%,
+    oklch(31% 0.04 259) 50%,
+    oklch(25.5% 0.04 262) 75%
+  );
+  background-size: 200% 100%;
 }
 
 /* A grey bar that shimmers, standing in for content that is still loading. */

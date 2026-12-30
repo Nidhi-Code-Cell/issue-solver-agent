@@ -54,6 +54,8 @@ function FileBlock({ file }: { file: DiffFile }) {
   const folded = !showAll && total > MAX_ROWS_PER_FILE;
   const shown = folded ? limitRows(file.hunks, MAX_ROWS_PER_FILE) : file.hunks;
   const label = STATUS_LABEL[file.status];
+  const changed = file.additions + file.deletions;
+  const addShare = changed === 0 ? 50 : (file.additions / changed) * 100;
 
   return (
     <details open className="animate-fade-up overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-card">
@@ -62,7 +64,16 @@ function FileBlock({ file }: { file: DiffFile }) {
         {label && (
           <span className="rounded bg-slate-200 px-1.5 py-0.5 text-xs font-medium text-slate-700">{label}</span>
         )}
-        <span className="ml-auto flex gap-2 font-mono text-xs">
+        <span className="ml-auto flex items-center gap-3 font-mono text-xs">
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 100 4"
+            preserveAspectRatio="none"
+            className="hidden h-1.5 w-20 overflow-hidden rounded-full bg-slate-200 sm:block"
+          >
+            <rect x={0} y={0} width={addShare} height={4} className="fill-green-500" />
+            <rect x={addShare} y={0} width={100 - addShare} height={4} className="fill-red-400" />
+          </svg>
           <span className="text-green-700">+{file.additions}</span>
           <span className="text-red-700">−{file.deletions}</span>
         </span>

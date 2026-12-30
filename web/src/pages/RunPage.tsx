@@ -6,6 +6,7 @@ import { DecisionBar } from "../components/DecisionBar";
 import { DiffViewer } from "../components/DiffViewer";
 import { ErrorBanner } from "../components/ErrorBanner";
 import { Icon } from "../components/Icon";
+import { ProgressBar } from "../components/ProgressBar";
 import { ReasoningPanel } from "../components/ReasoningPanel";
 import { StatusPill } from "../components/StatusPill";
 import { TestPanel } from "../components/TestPanel";
@@ -120,7 +121,7 @@ export function RunPage() {
   const working = run ? isWorking(run.status) : false;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <Link
         to="/"
         className="inline-flex items-center rounded-md text-sm font-medium text-indigo-700 transition hover:text-indigo-900 focus:outline-none focus-visible:ring-4 focus-visible:ring-indigo-100"
@@ -150,6 +151,7 @@ export function RunPage() {
               {shortRepo(run.repo_url)} · issue #{run.issue_number} · attempt {run.retry_count + 1} of{" "}
               {run.max_retries + 1}
             </p>
+            {steps.length > 0 && <ProgressBar steps={steps} />}
             {now && (
               <p
                 aria-live="polite"

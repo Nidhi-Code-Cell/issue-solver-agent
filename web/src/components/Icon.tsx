@@ -22,6 +22,10 @@ const PATHS = {
   info: "M12 8h.01M11 12h1v5h1m8-5a9 9 0 11-18 0 9 9 0 0118 0z",
   code: "M8 8l-4 4 4 4m8-8l4 4-4 4m-3-10l-2 12",
   eye: "M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7zm10 3a3 3 0 100-6 3 3 0 000 6z",
+  sun: "M12 3v2m0 14v2M5.6 5.6L7 7m10 10l1.4 1.4M3 12h2m14 0h2M5.6 18.4L7 17M17 7l1.4-1.4M16 12a4 4 0 11-8 0 4 4 0 018 0z",
+  moon: "M20.5 14.2A8.5 8.5 0 119.8 3.5a7 7 0 0010.7 10.7z",
+  chart: "M4 20V10m6 10V4m6 16v-7m5 7H3",
+  lock: "M7 11V8a5 5 0 0110 0v3M6 11h12v9H6v-9z",
 } as const;
 
 export type IconName = keyof typeof PATHS;
