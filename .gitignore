@@ -30,3 +30,7 @@ workspaces/
 web/node_modules/
 web/dist/
 web/.vite/
+
+# Sharing helper (share/start.ps1): secrets and build output
+share/share.env
+share/site/

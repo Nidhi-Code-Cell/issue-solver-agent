@@ -3,16 +3,18 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
     <meta
       name="description"
-      content="Issue Solver: an AI agent that reads a GitHub issue, proposes a fix, tests it in a sandbox and waits for your approval before opening a pull request."
+      content="PatchPilot: an AI co-pilot that reads a GitHub issue, proposes a fix, tests it in a sandbox and waits for your approval before opening a pull request."
     />
     <meta name="theme-color" content="#4f46e5" />
     <link
       rel="icon"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%236366f1'/%3E%3Cstop offset='1' stop-color='%237c3aed'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url(%23g)'/%3E%3Cpath d='M9 16.5l4.5 4.5L23 11' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%236366f1'/%3E%3Cstop offset='.55' stop-color='%238b5cf6'/%3E%3Cstop offset='1' stop-color='%23d946ef'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url(%23g)'/%3E%3Cg fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='10' r='2.2'/%3E%3Ccircle cx='11' cy='23' r='2.2'/%3E%3Ccircle cx='21' cy='15.5' r='2.2'/%3E%3Cpath d='M11 12.2v8.6M21 17.7c0 3.2-3 4.1-8 4.6'/%3E%3C/g%3E%3Cpath d='M25 3.5l.9 2.3 2.3.9-2.3.9-.9 2.3-.9-2.3-2.3-.9 2.3-.9z' fill='white'/%3E%3C/svg%3E"
     />
-    <title>Issue Solver</title>
+    <title>PatchPilot</title>
+    <script src="/theme-init.js"></script>
   </head>
   <body class="bg-slate-50 font-sans text-slate-900 antialiased">
     <div id="root"></div>
